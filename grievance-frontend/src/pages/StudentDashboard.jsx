@@ -15,7 +15,7 @@ import ProfileHeaderButton from "../components/ProfileHeaderButton";
 import ctLogo from "../assets/ct-logo.png";
 import {
   BellIcon, GraduationCapIcon, ChartBarIcon, ClockIcon, CheckCircleIcon,
-  PaperclipIcon, TrashIcon, MessageCircleIcon
+  PaperclipIcon, TrashIcon, MessageCircleIcon, DynamicSpinner, DynamicLoadingState
 } from "../components/Icons";
 
 
@@ -284,7 +284,7 @@ function StudentDashboard() {
     fetch(`${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/departments`)
       .then(r => r.json())
       .then(data => { if (Array.isArray(data)) setActiveDepts(data.map(d => d.name)); })
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   const uniqueDepartments = [...new Set([...activeDepts, ...history.map(g => g.category || g.school).filter(Boolean)])];
@@ -589,7 +589,7 @@ function StudentDashboard() {
             </div>
 
             {loading ? (
-              <p style={{ color: "#64748b", padding: "20px 0" }}>Loading records...</p>
+              <DynamicLoadingState text="Loading records..." minHeight="160px" />
             ) : filteredHistory.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '40px', border: '1px dashed #cbd5e1', borderRadius: '12px' }}>
                 <h3 style={{ color: "#0f172a" }}>No grievances found</h3>
@@ -661,32 +661,35 @@ function StudentDashboard() {
                             <div className="chat-btn-wrapper">
                               {(() => {
                                 const isChatEnabled = Boolean(g.assignedTo) && g.status !== "Pending";
+                                const isClosed = ["resolved", "rejected"].includes((g.status || "").toLowerCase());
                                 return (
                                   <button
                                     className={`action-btn ${!isChatEnabled ? "disabled" : ""}`}
                                     disabled={!isChatEnabled}
                                     style={
                                       isChatEnabled
-                                        ? { backgroundColor: "#0f172a", color: "white" }
+                                        ? (isClosed
+                                          ? { backgroundColor: "#f8fafc", color: "#334155", border: "1px solid #cbd5e1" }
+                                          : { backgroundColor: "#0f172a", color: "white" })
                                         : {
-                                            backgroundColor: "#f1f5f9",
-                                            color: "#94a3b8",
-                                            border: "1px solid #e2e8f0",
-                                            cursor: "not-allowed",
-                                            opacity: 0.65
-                                          }
+                                          backgroundColor: "#f1f5f9",
+                                          color: "#94a3b8",
+                                          border: "1px solid #e2e8f0",
+                                          cursor: "not-allowed",
+                                          opacity: 0.65
+                                        }
                                     }
                                     title={
-                                      isChatEnabled
-                                        ? "Open chat with assigned staff"
-                                        : "Chat will be enabled once staff is assigned"
+                                      !isChatEnabled
+                                        ? "Chat will be enabled once staff is assigned"
+                                        : (isClosed ? "View conversation history (Read-only)" : "Open chat with assigned staff")
                                     }
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       if (isChatEnabled) openChat(g._id);
                                     }}
                                   >
-                                    Chat
+                                    {isClosed ? "View Chat" : "Chat"}
                                   </button>
                                 );
                               })()}
@@ -774,15 +777,21 @@ function StudentDashboard() {
                           <div className="chat-btn-wrapper">
                             {(() => {
                               const isChatEnabled = Boolean(g.assignedTo) && g.status !== "Pending";
+                              const isClosed = ["resolved", "rejected"].includes((g.status || "").toLowerCase());
                               return (
                                 <button
                                   type="button"
                                   className={`student-mcard-chat-btn ${!isChatEnabled ? "disabled" : ""}`}
                                   disabled={!isChatEnabled}
+                                  style={
+                                    isClosed && isChatEnabled
+                                      ? { backgroundColor: "#f8fafc", color: "#334155", border: "1px solid #cbd5e1" }
+                                      : undefined
+                                  }
                                   title={
-                                    isChatEnabled
-                                      ? "Open chat with assigned staff"
-                                      : "Chat will be enabled once staff is assigned"
+                                    !isChatEnabled
+                                      ? "Chat will be enabled once staff is assigned"
+                                      : (isClosed ? "View conversation history (Read-only)" : "Open chat with assigned staff")
                                   }
                                   onClick={(e) => {
                                     e.stopPropagation();
@@ -790,7 +799,7 @@ function StudentDashboard() {
                                   }}
                                 >
                                   <MessageCircleIcon width="14" height="14" />
-                                  <span>Chat</span>
+                                  <span>{isClosed ? "View Chat" : "Chat"}</span>
                                 </button>
                               );
                             })()}
@@ -1191,6 +1200,7 @@ function StudentDashboard() {
         isOpen={isChatOpen}
         onClose={() => setIsChatOpen(false)}
         grievanceId={chatGrievanceId}
+        grievanceStatus={history.find((g) => String(g._id) === String(chatGrievanceId))?.status}
         currentUserId={userId}
         currentUserRole="student"
       />
