@@ -4,7 +4,7 @@ An enterprise-grade, full-stack **Campus Grievance Management, Smart Routing, & 
 
 ---
 
-## 📑 Table of Contents
+## 📑 Table of Contents****
 
 - [Architectural Overview](#-architectural-overview)
 - [System Features](#-system-features)
