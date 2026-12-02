@@ -306,6 +306,247 @@ const ALIGN_LEFT = { vertical: "middle", horizontal: "left" };
 const ZEBRA_WHITE_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFFFF" } };
 const ZEBRA_GRAY_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF8FAFC" } };
 
+const HEADER_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1E293B" } };
+const TITLE_BANNER_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0F172A" } };
+const TOTAL_ROW_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2E8F0" } };
+const HEADER_BORDER = {
+  top: { style: "medium", color: { argb: "FF0F172A" } },
+  bottom: { style: "medium", color: { argb: "FF0F172A" } },
+  left: { style: "thin", color: { argb: "FF334155" } },
+  right: { style: "thin", color: { argb: "FF334155" } },
+};
+const TOTAL_ROW_BORDER = {
+  top: { style: "medium", color: { argb: "FF0F172A" } },
+  bottom: { style: "double", color: { argb: "FF0F172A" } },
+  left: { style: "thin", color: { argb: "FFCBD5E1" } },
+  right: { style: "thin", color: { argb: "FFCBD5E1" } },
+};
+
+function applySheetBannerAndHeaders(sheet, {
+  title = "DATA EXPORT REPORT",
+  subtitle,
+  headers = [],
+  totalRecords = 0,
+  bannerMergeCols,
+  autoFilterLastRow = 4,
+}) {
+  const totalCols = Math.max(headers.length, 1);
+  const mergeCols = bannerMergeCols || Math.max(totalCols, 4);
+
+  // 1. TOP DEEP NAVY BLUE MERGED TITLE BANNER (Row 1)
+  sheet.mergeCells(1, 1, 1, mergeCols);
+  const titleCell = sheet.getCell(1, 1);
+  titleCell.value = String(title || "DATA EXPORT").toUpperCase();
+  titleCell.font = { name: "Calibri", size: 16, bold: true, color: { argb: "FFFFFFFF" } };
+  titleCell.fill = TITLE_BANNER_FILL;
+  titleCell.alignment = { vertical: "middle", horizontal: "center" };
+  sheet.getRow(1).height = 42;
+
+  for (let c = 2; c <= mergeCols; c++) {
+    sheet.getCell(1, c).fill = TITLE_BANNER_FILL;
+  }
+
+  // SUBTITLE BANNER (Row 2)
+  const defaultSubtitle = `Generated on: ${new Date().toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })} | Total Records: ${totalRecords} | CT University Grievance Portal`;
+  sheet.mergeCells(2, 1, 2, mergeCols);
+  const subCell = sheet.getCell(2, 1);
+  subCell.value = subtitle || defaultSubtitle;
+  subCell.font = { name: "Calibri", size: 10, italic: true, color: { argb: "FFCBD5E1" } };
+  subCell.fill = HEADER_FILL;
+  subCell.alignment = { vertical: "middle", horizontal: "center" };
+  sheet.getRow(2).height = 24;
+
+  for (let c = 2; c <= mergeCols; c++) {
+    sheet.getCell(2, c).fill = HEADER_FILL;
+  }
+
+  // Row 3: Blank separator row
+  sheet.getRow(3).height = 10;
+
+  // 2. BOLD WHITE TABLE HEADERS WITH AUTO-FILTER ENABLED (Row 4)
+  const headerRow = sheet.getRow(4);
+  headerRow.values = headers;
+  headerRow.height = 28;
+
+  headerRow.eachCell((cell) => {
+    cell.font = { name: "Calibri", size: 11, bold: true, color: { argb: "FFFFFFFF" } };
+    cell.fill = HEADER_FILL;
+    cell.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
+    cell.border = HEADER_BORDER;
+  });
+
+  sheet.autoFilter = {
+    from: { row: 4, column: 1 },
+    to: { row: autoFilterLastRow, column: totalCols },
+  };
+}
+
+function classifyGrievanceStatus(rawStatus) {
+  const s = String(rawStatus || "").trim().toLowerCase();
+  if (s === "assigned") return "assigned";
+  if (s === "pending") return "pending";
+  if (s === "in progress" || s === "in-progress" || s === "in_progress") return "inProgress";
+  if (s === "verification" || s === "in review" || s === "in-review" || s === "under review") return "inReview";
+  if (s === "resolved") return "resolved";
+  if (s === "rejected") return "rejected";
+  return "other";
+}
+
+function buildDepartmentSummaryRows(summaryRecords = [], columns = []) {
+  const summaryMap = new Map();
+
+  summaryRecords.forEach((rec) => {
+    const rawDept = getRecordDepartment(rec, columns) || "General";
+    const deptInfo = normalizeDepartment(rawDept);
+    const key = deptInfo.fullName.toLowerCase();
+
+    if (!summaryMap.has(key)) {
+      summaryMap.set(key, {
+        department: deptInfo.fullName,
+        total: 0,
+        assigned: 0,
+        pending: 0,
+        inProgress: 0,
+        inReview: 0,
+        resolved: 0,
+        rejected: 0,
+        other: 0,
+      });
+    }
+
+    const bucket = summaryMap.get(key);
+    bucket.total += 1;
+    const statusKey = classifyGrievanceStatus(rec.status ?? rec.Status);
+    bucket[statusKey] += 1;
+  });
+
+  const rows = Array.from(summaryMap.values()).sort((a, b) => {
+    if (b.total !== a.total) return b.total - a.total;
+    return a.department.localeCompare(b.department);
+  });
+
+  const grandTotals = rows.reduce(
+    (acc, r) => {
+      acc.total += r.total;
+      acc.assigned += r.assigned;
+      acc.pending += r.pending;
+      acc.inProgress += r.inProgress;
+      acc.inReview += r.inReview;
+      acc.resolved += r.resolved;
+      acc.rejected += r.rejected;
+      acc.other += r.other;
+      return acc;
+    },
+    { total: 0, assigned: 0, pending: 0, inProgress: 0, inReview: 0, resolved: 0, rejected: 0, other: 0 }
+  );
+
+  return { rows, grandTotals };
+}
+
+function populateDepartmentSummarySheet(sheet, { summaryRecords = [], columns = [], reportTitle = "" }) {
+  const { rows, grandTotals } = buildDepartmentSummaryRows(summaryRecords, columns);
+  const hasOther = grandTotals.other > 0;
+
+  const summaryCols = [
+    { header: "S.No", key: "sno", width: 8 },
+    {
+      header: "Department Name",
+      key: "department",
+      width: Math.min(Math.max(...rows.map((r) => r.department.length + 5), 32), 46),
+    },
+    { header: "Total Grievances", key: "total", width: 18 },
+    { header: "Assigned", key: "assigned", width: 14 },
+    { header: "Pending", key: "pending", width: 14 },
+    { header: "In Progress", key: "inProgress", width: 15 },
+    { header: "In Review (Verification)", key: "inReview", width: 24 },
+    { header: "Resolved", key: "resolved", width: 14 },
+    { header: "Rejected", key: "rejected", width: 14 },
+    ...(hasOther ? [{ header: "Other", key: "other", width: 12 }] : []),
+    { header: "Resolution Rate", key: "resolutionRate", width: 17 },
+  ];
+
+  summaryCols.forEach((col, idx) => {
+    sheet.getColumn(idx + 1).width = col.width;
+  });
+
+  const generatedAt = new Date().toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
+  const titleText = reportTitle
+    ? `${reportTitle} - DEPARTMENT SUMMARY`
+    : "DEPARTMENT-WISE GRIEVANCE SUMMARY";
+  const subtitleText = `Generated on: ${generatedAt} | Departments: ${rows.length} | Total Grievances: ${grandTotals.total} | CT University Grievance Portal`;
+
+  applySheetBannerAndHeaders(sheet, {
+    title: titleText,
+    subtitle: subtitleText,
+    headers: summaryCols.map((c) => c.header),
+    totalRecords: grandTotals.total,
+    bannerMergeCols: summaryCols.length,
+    autoFilterLastRow: rows.length > 0 ? 4 + rows.length : 4,
+  });
+
+  const formatRate = (resolved, total) =>
+    total > 0 ? `${((resolved / total) * 100).toFixed(1)}%` : "0.0%";
+
+  rows.forEach((item, idx) => {
+    const rowValues = [
+      idx + 1,
+      item.department,
+      item.total,
+      item.assigned,
+      item.pending,
+      item.inProgress,
+      item.inReview,
+      item.resolved,
+      item.rejected,
+      ...(hasOther ? [item.other] : []),
+      formatRate(item.resolved, item.total),
+    ];
+
+    const row = sheet.addRow(rowValues);
+    row.height = 22;
+    const zebraFill = idx % 2 === 0 ? ZEBRA_WHITE_FILL : ZEBRA_GRAY_FILL;
+
+    row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+      const colMeta = summaryCols[colNumber - 1];
+      if (!colMeta) return;
+
+      cell.fill = zebraFill;
+      cell.border = DEFAULT_CELL_BORDER;
+      cell.font =
+        colMeta.key === "department" || colMeta.key === "total"
+          ? { ...DEFAULT_CELL_FONT, bold: true, color: { argb: "FF0F172A" } }
+          : DEFAULT_CELL_FONT;
+      cell.alignment = colMeta.key === "department" ? ALIGN_LEFT : ALIGN_CENTER;
+    });
+  });
+
+  // Grand Total footer row
+  const totalValues = [
+    "",
+    "TOTAL",
+    grandTotals.total,
+    grandTotals.assigned,
+    grandTotals.pending,
+    grandTotals.inProgress,
+    grandTotals.inReview,
+    grandTotals.resolved,
+    grandTotals.rejected,
+    ...(hasOther ? [grandTotals.other] : []),
+    formatRate(grandTotals.resolved, grandTotals.total),
+  ];
+
+  const totalRow = sheet.addRow(totalValues);
+  totalRow.height = 26;
+  totalRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+    const colMeta = summaryCols[colNumber - 1];
+    if (!colMeta) return;
+    cell.fill = TOTAL_ROW_FILL;
+    cell.font = { name: "Calibri", size: 11, bold: true, color: { argb: "FF0F172A" } };
+    cell.border = TOTAL_ROW_BORDER;
+    cell.alignment = colMeta.key === "department" ? ALIGN_LEFT : ALIGN_CENTER;
+  });
+}
+
 function populateWorksheet(sheet, {
   title = "DATA EXPORT REPORT",
   subtitle,
@@ -350,85 +591,19 @@ function populateWorksheet(sheet, {
   });
 
   const totalCols = Math.max(formattedColumns.length, 1);
-  const bannerMergeCols = Math.max(totalCols, 4);
 
   // Set column widths in Excel worksheet
   formattedColumns.forEach((col, idx) => {
     sheet.getColumn(idx + 1).width = col.width;
   });
 
-  // 1. TOP PAR DEEP NAVY BLUE MERGED TITLE BANNER
-  sheet.mergeCells(1, 1, 1, bannerMergeCols);
-  const titleCell = sheet.getCell(1, 1);
-  titleCell.value = String(title || "DATA EXPORT").toUpperCase();
-  titleCell.font = { name: "Calibri", size: 16, bold: true, color: { argb: "FFFFFFFF" } };
-  titleCell.fill = {
-    type: "pattern",
-    pattern: "solid",
-    fgColor: { argb: "FF0F172A" }, // Deep Navy Blue (#0F172A)
-  };
-  titleCell.alignment = { vertical: "middle", horizontal: "center" };
-  sheet.getRow(1).height = 42;
-
-  for (let c = 2; c <= bannerMergeCols; c++) {
-    sheet.getCell(1, c).fill = {
-      type: "pattern",
-      pattern: "solid",
-      fgColor: { argb: "FF0F172A" },
-    };
-  }
-
-  // SUBTITLE BANNER (Row 2)
-  const defaultSubtitle = `Generated on: ${new Date().toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })} | Total Records: ${records.length} | CT University Grievance Portal`;
-  sheet.mergeCells(2, 1, 2, bannerMergeCols);
-  const subCell = sheet.getCell(2, 1);
-  subCell.value = subtitle || defaultSubtitle;
-  subCell.font = { name: "Calibri", size: 10, italic: true, color: { argb: "FFCBD5E1" } };
-  subCell.fill = {
-    type: "pattern",
-    pattern: "solid",
-    fgColor: { argb: "FF1E293B" }, // Navy Slate (#1E293B)
-  };
-  subCell.alignment = { vertical: "middle", horizontal: "center" };
-  sheet.getRow(2).height = 24;
-
-  for (let c = 2; c <= bannerMergeCols; c++) {
-    sheet.getCell(2, c).fill = {
-      type: "pattern",
-      pattern: "solid",
-      fgColor: { argb: "FF1E293B" },
-    };
-  }
-
-  // Row 3: Blank separator row
-  sheet.getRow(3).height = 10;
-
-  // 2. BOLD WHITE TABLE HEADERS WITH AUTO-FILTER ENABLED (Row 4)
-  const headerRow = sheet.getRow(4);
-  headerRow.values = formattedColumns.map((c) => c.header);
-  headerRow.height = 28;
-
-  headerRow.eachCell((cell) => {
-    cell.font = { name: "Calibri", size: 11, bold: true, color: { argb: "FFFFFFFF" } };
-    cell.fill = {
-      type: "pattern",
-      pattern: "solid",
-      fgColor: { argb: "FF1E293B" }, // Executive dark navy header
-    };
-    cell.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
-    cell.border = {
-      top: { style: "medium", color: { argb: "FF0F172A" } },
-      bottom: { style: "medium", color: { argb: "FF0F172A" } },
-      left: { style: "thin", color: { argb: "FF334155" } },
-      right: { style: "thin", color: { argb: "FF334155" } },
-    };
+  applySheetBannerAndHeaders(sheet, {
+    title,
+    subtitle,
+    headers: formattedColumns.map((c) => c.header),
+    totalRecords: records.length,
+    bannerMergeCols: Math.max(totalCols, 4),
   });
-
-  // Enable Auto-filter on row 4 across all table columns
-  sheet.autoFilter = {
-    from: { row: 4, column: 1 },
-    to: { row: 4, column: totalCols },
-  };
 
   const isStatusColumn = (col) => {
     const key = String(col.key || "").toLowerCase();
@@ -495,8 +670,9 @@ function populateWorksheet(sheet, {
 
 /**
  * Builds a corporate dashboard styled Excel workbook:
- * If multiple departments are present, creates a Master Consolidated sheet AND
- * separate worksheets for each department with tab names as the department names!
+ * When includeDepartmentSummary is true (grievance exports), places a
+ * Department-wise Summary sheet as the very first tab, followed by all
+ * existing master and department sheets unchanged.
  */
 function buildCorporateDashboardWorkbook({
   sheetName = "Export Data",
@@ -504,10 +680,27 @@ function buildCorporateDashboardWorkbook({
   subtitle,
   columns = [],
   records = [],
+  includeDepartmentSummary = false,
+  summaryRecords = null,
 }) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "CT University Grievance Portal";
   workbook.created = new Date();
+
+  const existingSheetNames = new Set();
+
+  // Optional 1st Tab: Department-wise Grievance Summary
+  if (includeDepartmentSummary) {
+    const summaryTabName = sanitizeSheetName("Department Summary", existingSheetNames);
+    const summarySheet = workbook.addWorksheet(summaryTabName, {
+      views: [{ showGridLines: true }],
+    });
+    populateDepartmentSummarySheet(summarySheet, {
+      summaryRecords: summaryRecords || records,
+      columns,
+      reportTitle: title,
+    });
+  }
 
   // Group records by department (canonicalized to merge case/spelling variants into single tabs)
   const deptGroups = new Map();
@@ -525,7 +718,6 @@ function buildCorporateDashboardWorkbook({
     deptGroups.get(key).records.push(rec);
   });
 
-  const existingSheetNames = new Set();
   const validGroups = Array.from(deptGroups.values()).filter(
     (g) => g.fullName && g.fullName !== "—" && g.records.length > 0
   );
@@ -661,6 +853,8 @@ router.get("/export", async (req, res) => {
       title: "GRIEVANCES MANAGEMENT AUDIT REPORT",
       columns,
       records: exportRecords,
+      includeDepartmentSummary: true,
+      summaryRecords: grievances,
     });
 
     res.setHeader(
@@ -767,6 +961,8 @@ router.post("/export-selected", async (req, res) => {
       subtitle: reportSubtitle,
       columns: selectedColumns,
       records: mappedRecords,
+      includeDepartmentSummary: true,
+      summaryRecords: grievances,
     });
 
     const outFileName = fileName || `grievances_export_${new Date().toISOString().split("T")[0]}.xlsx`;
