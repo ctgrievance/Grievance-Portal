@@ -6,6 +6,7 @@ import IssueType from "../models/IssueType.js";
 import SystemConfig from "../models/SystemConfig.js";
 import StudentUser from "../models/StudentUser.js";
 import StudentRecord from "../models/StudentRecord.js";
+import AdminStaffModel from "../models/AdminStaffModel.js";
 import nodemailer from "nodemailer";
 import { autoAssignGrievance } from "./routingRuleController.js";
 import {
@@ -26,6 +27,152 @@ export const isDeptMatch = (deptA, deptB) => {
   const normB = normalizeDept(deptB);
   if (!normA || !normB) return false;
   return normA === normB || normA.includes(normB) || normB.includes(normA);
+};
+
+const SYSTEM_ASSIGN_SENTINELS = new Set(["SYSTEM_AUTO", "SYSTEM_REROUTED", "STAFF_ACCEPT"]);
+
+// Authoritative department-admin matcher: follows DepartmentController rules first, then fuzzy fallback
+const matchesAdminDepartment = (adminRecord, deptName, allowFallback = false) => {
+  if (!adminRecord || !adminRecord.isDeptAdmin || !deptName) return false;
+  const targetNorm = normalizeDept(deptName);
+  const deptList = Array.isArray(adminRecord.adminDepartments)
+    ? adminRecord.adminDepartments.filter(Boolean)
+    : [];
+
+  if (!allowFallback) {
+    if (deptList.length > 0) {
+      return deptList.some((d) => normalizeDept(d) === targetNorm);
+    }
+    return Boolean(adminRecord.adminDepartment && normalizeDept(adminRecord.adminDepartment) === targetNorm);
+  }
+
+  return (
+    deptList.some((d) => isDeptMatch(d, deptName)) ||
+    Boolean(adminRecord.adminDepartment && isDeptMatch(adminRecord.adminDepartment, deptName))
+  );
+};
+
+const loadDepartmentAdmins = async () => {
+  const [staffAdmins, userAdmins, legacyAdminStaff] = await Promise.all([
+    StaffUser.find({ isDeptAdmin: true })
+      .select("id fullName email isDeptAdmin adminDepartment adminDepartments")
+      .lean(),
+    User.find({ isDeptAdmin: true })
+      .select("id fullName email isDeptAdmin adminDepartment adminDepartments")
+      .lean(),
+    AdminStaffModel.find({ isDeptAdmin: true })
+      .select("id fullName isDeptAdmin adminDepartment adminDepartments")
+      .lean(),
+  ]);
+
+  const merged = new Map();
+  for (const record of [...staffAdmins, ...userAdmins, ...legacyAdminStaff]) {
+    if (!record?.id) continue;
+    const key = String(record.id).trim().toUpperCase();
+    const existing = merged.get(key);
+    if (!existing) {
+      merged.set(key, { ...record });
+    } else {
+      if (!existing.fullName && record.fullName) existing.fullName = record.fullName;
+      if (!existing.email && record.email) existing.email = record.email;
+      if (
+        (!existing.adminDepartments || existing.adminDepartments.length === 0) &&
+        Array.isArray(record.adminDepartments) &&
+        record.adminDepartments.length > 0
+      ) {
+        existing.adminDepartments = record.adminDepartments;
+      }
+      if (!existing.adminDepartment && record.adminDepartment) {
+        existing.adminDepartment = record.adminDepartment;
+      }
+    }
+  }
+  return Array.from(merged.values());
+};
+
+const findAdminInList = (admins, department) => {
+  if (!department || !admins.length) return null;
+  return (
+    admins.find((a) => matchesAdminDepartment(a, department, false)) ||
+    admins.find((a) => matchesAdminDepartment(a, department, true)) ||
+    null
+  );
+};
+
+const resolveDepartmentAdmin = async (department) => {
+  if (!department) return null;
+  try {
+    const admins = await loadDepartmentAdmins();
+    return findAdminInList(admins, department);
+  } catch (err) {
+    console.warn("⚠️ Could not resolve department admin:", err.message);
+    return null;
+  }
+};
+
+// Enrich grievances so any SYSTEM_AUTO / SYSTEM_REROUTED or admin ID resolves to Department Admin ID & fullName
+const enrichGrievancesWithAdminInfo = async (grievances) => {
+  if (!Array.isArray(grievances) || grievances.length === 0) return grievances;
+
+  const hasAnyAssignedBy = grievances.some((g) => Boolean(g?.assignedBy));
+  if (!hasAnyAssignedBy) return grievances;
+
+  const needsDeptAdminLookup = grievances.some((g) => {
+    const tag = String(g?.assignedBy || "").trim().toUpperCase();
+    return tag === "SYSTEM_AUTO" || tag === "SYSTEM_REROUTED";
+  });
+
+  const explicitIds = Array.from(
+    new Set(
+      grievances
+        .map((g) => String(g?.assignedBy || "").trim())
+        .filter((val) => val && !SYSTEM_ASSIGN_SENTINELS.has(val.toUpperCase()))
+    )
+  );
+
+  const [admins, staffUsersById, usersById, staffRecordsById] = await Promise.all([
+    needsDeptAdminLookup ? loadDepartmentAdmins() : Promise.resolve([]),
+    explicitIds.length > 0
+      ? StaffUser.find({ id: { $in: explicitIds } }).select("id fullName").lean()
+      : Promise.resolve([]),
+    explicitIds.length > 0
+      ? User.find({ id: { $in: explicitIds } }).select("id fullName").lean()
+      : Promise.resolve([]),
+    explicitIds.length > 0
+      ? StaffRecord.find({ id: { $in: explicitIds } }).select("id fullName name").lean()
+      : Promise.resolve([]),
+  ]);
+
+  const nameByIdMap = new Map();
+  for (const rec of [...staffUsersById, ...usersById, ...staffRecordsById, ...admins]) {
+    if (!rec?.id) continue;
+    const key = String(rec.id).trim().toUpperCase();
+    const resolvedName = rec.fullName || rec.name;
+    if (resolvedName && !nameByIdMap.has(key)) {
+      nameByIdMap.set(key, resolvedName);
+    }
+  }
+
+  return grievances.map((g) => {
+    const obj = typeof g.toObject === "function" ? g.toObject() : { ...g };
+    const rawAssignedBy = String(obj.assignedBy || "").trim();
+    const upperTag = rawAssignedBy.toUpperCase();
+
+    if (upperTag === "SYSTEM_AUTO" || upperTag === "SYSTEM_REROUTED") {
+      const deptAdmin = findAdminInList(admins, obj.category);
+      if (deptAdmin) {
+        obj.assignedBy = deptAdmin.id;
+        obj.assignedByName = deptAdmin.fullName || deptAdmin.id;
+      }
+    } else if (rawAssignedBy && upperTag !== "STAFF_ACCEPT") {
+      const resolvedName = nameByIdMap.get(upperTag);
+      if (resolvedName) {
+        obj.assignedByName = resolvedName;
+      }
+    }
+
+    return obj;
+  });
 };
 
 /* =====================================================
@@ -122,6 +269,12 @@ export const submitGrievance = async (req, res) => {
       }
     }
 
+    let autoAssignedBy = null;
+    if (assignedStaff && assignedStaff.staffId) {
+      const deptAdmin = await resolveDepartmentAdmin(category);
+      autoAssignedBy = deptAdmin?.id || "SYSTEM_AUTO";
+    }
+
     const grievance = await Grievance.create({
       userId,
       userType: resolvedUserType,
@@ -142,7 +295,7 @@ export const submitGrievance = async (req, res) => {
       // Assignment fields
       assignedTo: (assignedStaff && assignedStaff.staffId) ? assignedStaff.staffId : null,
       assignedRole: (assignedStaff && assignedStaff.staffId) ? "staff" : null,
-      assignedBy: (assignedStaff && assignedStaff.staffId) ? "SYSTEM_AUTO" : null,
+      assignedBy: autoAssignedBy,
       deadlineDate: (assignedStaff && assignedStaff.staffId) ? calculateDeadline() : null,
 
       status: (assignedStaff && assignedStaff.staffId) ? "Assigned" : "Pending",
@@ -170,11 +323,13 @@ export const submitGrievance = async (req, res) => {
       }
     }
 
+    const [enrichedGrievance] = await enrichGrievancesWithAdminInfo([grievance]);
+
     res.status(201).json({
       message: assignedStaff
         ? "✅ Grievance submitted and auto-assigned successfully"
         : "✅ Grievance submitted successfully",
-      grievance,
+      grievance: enrichedGrievance,
       autoAssigned: !!assignedStaff,
     });
 
@@ -480,7 +635,8 @@ export const getAllGrievances = async (req, res) => {
       .populate("issueTypeId", "issueName description")
       .populate("linkedGrievances", "category status currentCustodian assignedTo updatedAt")
       .sort({ createdAt: -1 });
-    res.json(grievances);
+    const enriched = await enrichGrievancesWithAdminInfo(grievances);
+    res.json(enriched);
   } catch (err) {
     res.status(500).json({ message: "Failed to fetch grievances" });
   }
@@ -508,7 +664,8 @@ export const getCategoryGrievances = async (req, res) => {
       .populate("linkedGrievances", "category status currentCustodian assignedTo updatedAt")
       .sort({ createdAt: -1 });
 
-    res.json(grievances);
+    const enriched = await enrichGrievancesWithAdminInfo(grievances);
+    res.json(enriched);
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Failed to fetch category grievances" });
@@ -602,8 +759,8 @@ export const getGrievancesByStudentSchool = async (req, res) => {
       .sort({ createdAt: -1 })
       .lean();
 
-    // 4. Enrich each grievance with student metadata
-    const enrichedGrievances = grievances.map((g) => {
+    // 4. Enrich each grievance with student metadata and resolved admin info
+    const enrichedWithStudent = grievances.map((g) => {
       const matchedStudent = studentIdMap.get((g.userId || "").toUpperCase()) || studentIdMap.get((g.regid || "").toUpperCase());
       return {
         ...g,
@@ -612,6 +769,7 @@ export const getGrievancesByStudentSchool = async (req, res) => {
       };
     });
 
+    const enrichedGrievances = await enrichGrievancesWithAdminInfo(enrichedWithStudent);
     res.json(enrichedGrievances);
   } catch (err) {
     console.error("Failed to fetch student department grievances:", err);
@@ -730,10 +888,12 @@ export const assignToStaff = async (req, res) => {
     const isReassign = existingGrievance.assignedTo && existingGrievance.assignedTo !== staffId;
     const isAfterTransfer = existingGrievance.isRerouted && (!existingGrievance.assignedTo || isReassign);
 
+    const effectiveAdminId = adminId || requesterId || null;
+
     const update = {
       assignedTo: staffId,
       assignedRole: "staff",
-      assignedBy: adminId,
+      assignedBy: effectiveAdminId,
       status: "Assigned",
       deadlineDate: deadlineDate || calculateDeadline(),
       currentCustodian: {
@@ -781,9 +941,11 @@ export const assignToStaff = async (req, res) => {
 
     // console.log('Assign result (saved grievance):', grievance);
 
+    const [enrichedGrievance] = await enrichGrievancesWithAdminInfo([grievance]);
+
     res.json({
       message: "✅ Assigned to staff successfully",
-      grievance,
+      grievance: enrichedGrievance,
     });
   } catch (err) {
     console.error("Assign Error:", err);
@@ -810,7 +972,8 @@ export const getAssignedGrievances = async (req, res) => {
       .populate("linkedGrievances", "category status currentCustodian assignedTo updatedAt")
       .sort({ createdAt: -1 });
 
-    res.json(grievances);
+    const enriched = await enrichGrievancesWithAdminInfo(grievances);
+    res.json(enriched);
   } catch (err) {
     console.error("getAssignedGrievances ERROR:", err);
     res.status(500).json({ message: "Failed to fetch assigned grievances" });
@@ -912,7 +1075,8 @@ export const getUserGrievances = async (req, res) => {
       .populate("issueTypeId", "issueName description")
       .sort({ createdAt: -1 });
 
-    res.json(grievances);
+    const enriched = await enrichGrievancesWithAdminInfo(grievances);
+    res.json(enriched);
   } catch (err) {
     res.status(500).json({ message: "Failed to fetch user grievances" });
   }
@@ -1028,12 +1192,18 @@ export const verifyResolution = async (req, res) => {
       if (staff) staffEmail = staff.email;
     }
 
-    // If Rejected, we also need Dept Admin email (Assigned By usually is Admin)
-    if (action === "reject" && grievance.assignedBy) {
-      const admin = await StaffUser.findOne({ id: grievance.assignedBy })
-        || await User.findOne({ id: grievance.assignedBy })
-        || await StaffRecord.findOne({ id: grievance.assignedBy });
-      if (admin) deptAdminEmail = admin.email;
+    // If Rejected, we also need Dept Admin email (Assigned By usually is Admin; fall back to Dept Admin by category)
+    if (action === "reject") {
+      if (grievance.assignedBy && !SYSTEM_ASSIGN_SENTINELS.has(String(grievance.assignedBy).trim().toUpperCase())) {
+        const admin = await StaffUser.findOne({ id: grievance.assignedBy })
+          || await User.findOne({ id: grievance.assignedBy })
+          || await StaffRecord.findOne({ id: grievance.assignedBy });
+        if (admin) deptAdminEmail = admin.email;
+      }
+      if (!deptAdminEmail) {
+        const deptAdmin = await resolveDepartmentAdmin(grievance.category);
+        if (deptAdmin?.email) deptAdminEmail = deptAdmin.email;
+      }
     }
 
     if (action === "accept") {
@@ -1506,11 +1676,21 @@ export const transferGrievance = async (req, res) => {
         statusAtTransfer: grievance.status
       };
 
+      let reroutedAssignedBy = null;
+      if (newAssignedTo) {
+        if (targetStaffId) {
+          reroutedAssignedBy = senderStaffId;
+        } else {
+          const targetDeptAdmin = await resolveDepartmentAdmin(targetDept);
+          reroutedAssignedBy = targetDeptAdmin?.id || "SYSTEM_REROUTED";
+        }
+      }
+
       grievance.category = targetDept;
       grievance.issueTypeId = finalIssueTypeId;
       grievance.assignedTo = newAssignedTo;
       grievance.assignedRole = newAssignedTo ? "staff" : null;
-      grievance.assignedBy = newAssignedTo ? (targetStaffId ? senderStaffId : "SYSTEM_REROUTED") : null;
+      grievance.assignedBy = reroutedAssignedBy;
       grievance.assignmentMode = assignmentMode;
       grievance.status = newAssignedTo ? "Assigned" : "Pending";
       grievance.deadlineDate = newDeadline;
@@ -1575,11 +1755,13 @@ export const transferGrievance = async (req, res) => {
         console.warn("Socket notification warning:", socketErr.message);
       }
 
+      const [enrichedTransferred] = await enrichGrievancesWithAdminInfo([grievance]);
+
       return res.json({
         message: isSameDepartment
           ? `✅ Grievance returned to ${targetDept} Department Administrator.`
           : `✅ Grievance successfully forwarded to ${targetDept} Department Administrator (Pool).`,
-        grievance
+        grievance: enrichedTransferred
       });
     }
 
@@ -1674,6 +1856,8 @@ export const transferGrievance = async (req, res) => {
       const secAssignedTo = null;
       const secAssignedName = null;
 
+      const secDeptAdmin = secAssignedTo ? await resolveDepartmentAdmin(secDept) : null;
+
       const child = new Grievance({
         userId: grievance.userId,
         userType: grievance.userType,
@@ -1689,7 +1873,7 @@ export const transferGrievance = async (req, res) => {
         attachment: grievance.attachment,
         assignedTo: secAssignedTo,
         assignedRole: secAssignedTo ? "staff" : null,
-        assignedBy: secAssignedTo ? "SYSTEM_REROUTED" : null,
+        assignedBy: secAssignedTo ? (secDeptAdmin?.id || "SYSTEM_REROUTED") : null,
         status: secAssignedTo ? "Assigned" : "Pending",
         deadlineDate: calculateDeadline(),
         originatingDepartment: grievance.originatingDepartment || oldDepartment,
@@ -1806,7 +1990,8 @@ export const getDepartmentTransferHistory = async (req, res) => {
       .populate("linkedGrievances", "category status currentCustodian assignedTo updatedAt")
       .sort({ updatedAt: -1 });
 
-    res.json(grievances);
+    const enriched = await enrichGrievancesWithAdminInfo(grievances);
+    res.json(enriched);
   } catch (err) {
     console.error("Get Department Transfer History Error:", err);
     res.status(500).json({ message: "Failed to fetch department transfer history" });
@@ -1831,7 +2016,8 @@ export const getStaffTransferHistory = async (req, res) => {
       .populate("linkedGrievances", "category status currentCustodian assignedTo updatedAt")
       .sort({ updatedAt: -1 });
 
-    res.json(grievances);
+    const enriched = await enrichGrievancesWithAdminInfo(grievances);
+    res.json(enriched);
   } catch (err) {
     console.error("Get Staff Transfer History Error:", err);
     res.status(500).json({ message: "Failed to fetch staff transfer history" });

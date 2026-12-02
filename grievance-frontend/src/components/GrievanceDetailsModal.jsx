@@ -337,11 +337,33 @@ const GrievanceDetailsModal = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // Staff mapping helper
-  const getStaffDisplayName = (sId) => {
+  // Staff mapping helper (exact match -> case-insensitive lookup -> backend-provided fallback name)
+  const getStaffDisplayName = (sId, fallbackName = null) => {
     if (!sId) return null;
-    const name = staffMap[sId];
-    return name ? `${name} (${sId})` : sId;
+    const rawId = String(sId).trim();
+    const directName =
+      staffMap[rawId] ||
+      Object.entries(staffMap).find(
+        ([k]) => k.trim().toUpperCase() === rawId.toUpperCase()
+      )?.[1] ||
+      fallbackName;
+    return directName ? `${directName} (${rawId})` : rawId;
+  };
+
+  // Format Assigned By field cleanly, replacing any internal sentinel tags
+  const getAssignedByDisplay = (assignedByValue, assignedByName = null) => {
+    if (!assignedByValue) return null;
+    const upper = String(assignedByValue).trim().toUpperCase();
+    if (upper === "SYSTEM_AUTO") {
+      return assignedByName || "Department Admin (Auto-Assigned)";
+    }
+    if (upper === "STAFF_ACCEPT") {
+      return "Self-Accepted (Staff Pool)";
+    }
+    if (upper === "SYSTEM_REROUTED") {
+      return assignedByName || "Department Admin (Auto-Rerouted)";
+    }
+    return getStaffDisplayName(assignedByValue, assignedByName);
   };
 
   // Issue Type display
@@ -583,7 +605,7 @@ const GrievanceDetailsModal = ({
             <div>
               <span style={{ color: "#64748b", fontSize: "0.78rem", display: "block" }}>Assigned By (Admin)</span>
               <span style={{ color: "#334155", fontWeight: "600" }}>
-                {getStaffDisplayName(grievance.assignedBy)}
+                {getAssignedByDisplay(grievance.assignedBy, grievance.assignedByName)}
               </span>
             </div>
           )}
