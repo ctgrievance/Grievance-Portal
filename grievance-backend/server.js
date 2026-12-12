@@ -46,6 +46,7 @@ import Grievance from "./models/GrievanceModel.js"; // Import Grievance Model
 import RoutingRule from "./models/RoutingRule.js"; // Import RoutingRule Model
 import { hideGrievance } from "./controllers/grievanceController.js";
 import { invalidateComparisonCache } from "./controllers/registeredUserController.js";
+import { startVerificationAutoCloseJob } from "./utils/verificationAutoClose.js";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -270,6 +271,9 @@ conn.once("open", async () => {
   } catch (seedErr) {
     console.warn("⚠️ Department seeding note:", seedErr.message);
   }
+
+  // Start 36-hour student verification auto-resolve background job
+  startVerificationAutoCloseJob(io);
 });
 
 // ------------------ MIDDLWARE: VERIFY TOKEN ------------------

@@ -183,6 +183,7 @@ const grievanceSchema = new mongoose.Schema(
 
 // Index to speed lookups for staff-assigned grievances and interdepartment queries
 grievanceSchema.index({ assignedTo: 1, createdAt: -1 });
+grievanceSchema.index({ status: 1, resolutionProposedAt: 1 });
 grievanceSchema.index({ involvedDepartments: 1 });
 grievanceSchema.index({ involvedStaff: 1 });
 grievanceSchema.index({ "transferHistory.transferredBy": 1 });

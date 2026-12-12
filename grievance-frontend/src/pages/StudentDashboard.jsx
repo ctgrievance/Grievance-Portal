@@ -27,6 +27,13 @@ const formatDate = (dateString) => {
   });
 };
 
+const computeHistoryStats = (items = []) => {
+  const total = items.length;
+  const resolved = items.filter((g) => g.status === "Resolved").length;
+  const rejected = items.filter((g) => g.status === "Rejected").length;
+  return { total, resolved, rejected, pending: total - resolved - rejected };
+};
+
 function StudentDashboard() {
   const navigate = useNavigate();
   const userId = localStorage.getItem("grievance_id");
@@ -124,14 +131,7 @@ function StudentDashboard() {
 
         if (histRes.ok) {
           setHistory(histData);
-
-          // Stats Calculation
-          const total = histData.length;
-          const resolved = histData.filter(g => g.status === "Resolved").length;
-          const rejected = histData.filter(g => g.status === "Rejected").length;
-          const pending = total - resolved - rejected;
-
-          setStats({ total, resolved, rejected, pending });
+          setStats(computeHistoryStats(histData));
         }
 
         // 3. Departments for Service Grid
@@ -195,14 +195,42 @@ function StudentDashboard() {
       }
     };
 
+    const handleGrievanceUpdated = async (payload) => {
+      if (!payload) return;
+      const matchesUser =
+        payload.userId && String(payload.userId).toUpperCase() === userId.toUpperCase();
+      const matchesHistory = history.some(
+        (g) => String(g._id) === String(payload.grievanceId)
+      );
+      if (!matchesUser && !matchesHistory) return;
+
+      try {
+        const histRes = await fetch(
+          `${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/grievances/user/${userId}`
+        );
+        if (!histRes.ok) return;
+        const histData = await histRes.json();
+        setHistory(histData);
+        setStats(computeHistoryStats(histData));
+        if (selectedGrievance) {
+          const fresh = histData.find((g) => String(g._id) === String(selectedGrievance._id));
+          if (fresh) setSelectedGrievance(fresh);
+        }
+      } catch (err) {
+        console.warn("Failed to refresh grievances on socket update:", err);
+      }
+    };
+
     socket.on("chat_notification", handleChatNotification);
     socket.on("global_chat_notification", handleChatNotification);
+    socket.on("grievance:updated", handleGrievanceUpdated);
 
     return () => {
       socket.off("chat_notification", handleChatNotification);
       socket.off("global_chat_notification", handleChatNotification);
+      socket.off("grievance:updated", handleGrievanceUpdated);
     };
-  }, [userId, history, isChatOpen, chatGrievanceId]);
+  }, [userId, history, isChatOpen, chatGrievanceId, selectedGrievance]);
 
   // Initial check for unread messages on load
   useEffect(() => {
@@ -1083,6 +1111,12 @@ function StudentDashboard() {
                   </div>
                 )}
 
+                {selectedGrievance.status === "Resolved" && selectedGrievance.autoClosed && (
+                  <div style={{ backgroundColor: '#ecfdf5', padding: '10px 14px', borderRadius: '8px', border: '1px solid #a7f3d0', marginTop: '10px', color: '#065f46', fontSize: '0.84rem', fontWeight: '600' }}>
+                    ✓ Auto-closed upon completion of the 36-hour student verification window.
+                  </div>
+                )}
+
                 {selectedGrievance.rejectionReason && (
                   <div style={{ backgroundColor: '#fef2f2', padding: '12px 14px', borderRadius: '8px', border: '1px solid #fecaca', marginTop: '10px' }}>
                     <strong style={{ display: 'block', marginBottom: '4px', color: '#991b1b', fontSize: '0.85rem' }}>Reopen Reason:</strong>
@@ -1244,6 +1278,7 @@ function StudentDashboard() {
                   : `[Reopened #${nextAttempts} by Student]`;
 
                 let updatedGrievance = null;
+                let rejectBlockedByServer = false;
 
                 // 1. First call verify-resolution
                 try {
@@ -1258,11 +1293,26 @@ function StudentDashboard() {
                       body: JSON.stringify({ action: "reject", feedback: feedback?.trim() || "" }),
                     }
                   );
+                  const data = await res.json().catch(() => ({}));
                   if (res.ok) {
-                    const data = await res.json();
                     if (data.grievance && data.grievance.status !== "Resolved") {
                       updatedGrievance = data.grievance;
                     }
+                  } else if (res.status === 400 || data.alreadyResolved) {
+                    rejectBlockedByServer = true;
+                    if (data.grievance) {
+                      setHistory((prev) => {
+                        const nextHistory = prev.map((g) =>
+                          g._id === data.grievance._id ? data.grievance : g
+                        );
+                        setStats(computeHistoryStats(nextHistory));
+                        return nextHistory;
+                      });
+                    }
+                    setIsVerificationPopupOpen(false);
+                    setSelectedGrievance(null);
+                    alert(data.message || "Verification failed");
+                    return;
                   }
                 } catch (e) {
                   console.warn("verify-resolution call warning:", e);
@@ -1270,7 +1320,7 @@ function StudentDashboard() {
 
                 // 2. If verify-resolution returned 'Resolved' (legacy production stub) or did not update:
                 // Call update endpoint to guarantee the status is Assigned/Pending in DB
-                if (!updatedGrievance) {
+                if (!updatedGrievance && !rejectBlockedByServer) {
                   try {
                     const updateRes = await fetch(
                       `${apiUrl}/api/grievances/update/${id}`,
@@ -1289,11 +1339,25 @@ function StudentDashboard() {
                         }),
                       }
                     );
+                    const updateData = await updateRes.json().catch(() => ({}));
                     if (updateRes.ok) {
-                      const updateData = await updateRes.json();
                       if (updateData.grievance) {
                         updatedGrievance = updateData.grievance;
                       }
+                    } else if (updateRes.status === 400 || updateData.alreadyResolved) {
+                      if (updateData.grievance) {
+                        setHistory((prev) => {
+                          const nextHistory = prev.map((g) =>
+                            g._id === updateData.grievance._id ? updateData.grievance : g
+                          );
+                          setStats(computeHistoryStats(nextHistory));
+                          return nextHistory;
+                        });
+                      }
+                      setIsVerificationPopupOpen(false);
+                      setSelectedGrievance(null);
+                      alert(updateData.message || "This grievance has already been resolved and closed.");
+                      return;
                     }
                   } catch (e) {
                     console.error("Direct status update error:", e);

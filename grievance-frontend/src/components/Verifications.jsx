@@ -9,6 +9,22 @@ const formatDate = (dateString) => {
     });
 };
 
+const VERIFICATION_WINDOW_MS = 36 * 60 * 60 * 1000;
+
+const getRemainingWindowLabel = (grievance) => {
+    const startRaw = grievance?.resolutionProposedAt || grievance?.updatedAt;
+    if (!startRaw) return "36h verification window";
+    const startMs = new Date(startRaw).getTime();
+    if (!Number.isFinite(startMs)) return "36h verification window";
+    const remainingMs = startMs + VERIFICATION_WINDOW_MS - Date.now();
+    if (remainingMs <= 0) {
+        return "Verification window elapsed — auto-resolving shortly";
+    }
+    const hours = Math.floor(remainingMs / (60 * 60 * 1000));
+    const minutes = Math.ceil((remainingMs % (60 * 60 * 1000)) / (60 * 1000));
+    return `Auto-resolves in ${hours}h ${minutes}m if no action is taken`;
+};
+
 function Verifications({ history, onOpenModal }) {
     const verificationList = history.filter(g => g.status === 'Verification');
 
@@ -55,11 +71,15 @@ function Verifications({ history, onOpenModal }) {
                             {g.message.substring(0, 80)}...
                         </p>
 
-                        <div style={{ background: '#f8fafc', padding: '12px 14px', borderRadius: '8px', marginBottom: '20px', borderLeft: '3px solid #0f172a' }}>
+                        <div style={{ background: '#f8fafc', padding: '12px 14px', borderRadius: '8px', marginBottom: '12px', borderLeft: '3px solid #0f172a' }}>
                             <p style={{ fontSize: '0.85rem', color: '#334155', fontStyle: 'italic', margin: 0 }}>
                                 "{g.resolutionRemarks || 'Resolution provided.'}"
                             </p>
                         </div>
+
+                        <p style={{ fontSize: '0.78rem', color: '#b45309', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px', padding: '6px 10px', marginBottom: '16px', fontWeight: '600' }}>
+                            ⏱️ {getRemainingWindowLabel(g)}
+                        </p>
 
                         <button
                             onClick={() => onOpenModal(g)}

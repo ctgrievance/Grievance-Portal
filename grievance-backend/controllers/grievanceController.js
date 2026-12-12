@@ -13,6 +13,11 @@ import {
   sendStaffRejectionNotificationToAdmin,
   sendGrievanceRejectionToStudent,
 } from "../utils/emailService.js";
+import {
+  autoCloseGrievanceById,
+  getVerificationWindowHours,
+  isVerificationWindowExpired,
+} from "../utils/verificationAutoClose.js";
 
 // 🔧 Helper to normalize department names for comparison (handles "&" vs "and", extra spaces, case)
 export const normalizeDept = (dept) =>
@@ -1089,6 +1094,38 @@ export const updateGrievanceStatus = async (req, res) => {
     const { id } = req.params;
     const { status, resolutionRemarks, resolvedBy, verificationAttempts } = req.body;
 
+    const existingGrievance = await Grievance.findById(id);
+    if (!existingGrievance) {
+      return res.status(404).json({ message: "Grievance not found" });
+    }
+
+    // Prevent stale client reopen attempts once a grievance is already closed or its 36h window expired
+    if (typeof verificationAttempts === "number") {
+      if (existingGrievance.status === "Resolved") {
+        return res.status(400).json({
+          message: existingGrievance.autoClosed
+            ? `The ${getVerificationWindowHours()}-hour verification window expired and this grievance was automatically marked as Resolved.`
+            : "This grievance has already been resolved and closed.",
+          alreadyResolved: true,
+          autoClosed: Boolean(existingGrievance.autoClosed),
+          grievance: existingGrievance,
+        });
+      }
+      if (isVerificationWindowExpired(existingGrievance)) {
+        const closedGrievance =
+          (await autoCloseGrievanceById({
+            grievanceId: existingGrievance._id,
+            io: req.app?.get("io"),
+          })) || (await Grievance.findById(id));
+        return res.status(400).json({
+          message: `The ${getVerificationWindowHours()}-hour verification window has expired, so this grievance has been automatically marked as Resolved.`,
+          alreadyResolved: true,
+          autoClosed: true,
+          grievance: closedGrievance,
+        });
+      }
+    }
+
     // 🔥 If status is "Resolved", switch to "Verification"
     let finalStatus = status;
     let resolutionTime = null;
@@ -1100,10 +1137,16 @@ export const updateGrievanceStatus = async (req, res) => {
 
     const updateData = {
       status: finalStatus,
-      resolutionRemarks,
-      resolvedBy,
       updatedAt: Date.now(),
     };
+
+    if (resolutionRemarks !== undefined) {
+      updateData.resolutionRemarks = resolutionRemarks;
+    }
+
+    if (resolvedBy !== undefined) {
+      updateData.resolvedBy = resolvedBy;
+    }
 
     if (typeof verificationAttempts === "number") {
       updateData.verificationAttempts = verificationAttempts;
@@ -1117,6 +1160,10 @@ export const updateGrievanceStatus = async (req, res) => {
 
     if (resolutionTime) {
       updateData.resolutionProposedAt = resolutionTime;
+      updateData.autoClosed = false;
+    } else if (finalStatus !== "Verification" && finalStatus !== "Resolved") {
+      updateData.resolutionProposedAt = null;
+      updateData.autoClosed = false;
     }
 
     const grievance = await Grievance.findByIdAndUpdate(id, updateData, { new: true });
@@ -1132,15 +1179,16 @@ export const updateGrievanceStatus = async (req, res) => {
           },
         });
 
+        const safeRemarks = resolutionRemarks || grievance.resolutionRemarks || "Resolution proposed by staff.";
         const html = `
           <div style="font-family: Arial, sans-serif; padding: 20px; border: 1px solid #e2e8f0; max-width: 600px;">
             <h2 style="color: #fca5a5;">Action Required: Verify Resolution</h2>
             <p>Dear <strong>${grievance.name}</strong>,</p>
             <p>The staff has proposed a resolution for your grievance related to <strong>${grievance.category}</strong>.</p>
             <div style="background: #fff1f2; padding: 15px; border-left: 4px solid #f43f5e; margin: 20px 0;">
-              <strong>Staff Remarks:</strong> ${resolutionRemarks}
+              <strong>Staff Remarks:</strong> ${safeRemarks}
             </div>
-            <p>Please login to your dashboard to <strong>Accept</strong> or <strong>Reject</strong> this resolution within <strong>36 hours</strong>.</p>
+            <p>Please login to your dashboard to <strong>Accept</strong> or <strong>Reject</strong> this resolution within <strong>${getVerificationWindowHours()} hours</strong>.</p>
             <p style="color: #64748b; font-size: 0.9rem;">If no action is taken, it will be automatically marked as Resolved.</p>
           </div>
         `;
@@ -1156,6 +1204,18 @@ export const updateGrievanceStatus = async (req, res) => {
         console.error("⚠️ Email failed:", err);
       }
     }
+
+    try {
+      const io = req.app?.get("io");
+      if (io && grievance) {
+        io.emit("grievance:updated", {
+          grievanceId: String(grievance._id),
+          userId: grievance.userId,
+          status: grievance.status,
+          autoClosed: Boolean(grievance.autoClosed),
+        });
+      }
+    } catch (_) {}
 
     res.json({
       message: status === "Resolved" ? "✅ Resolution submitted for verification" : "✅ Status updated",
@@ -1175,6 +1235,46 @@ export const verifyResolution = async (req, res) => {
 
     const grievance = await Grievance.findById(id);
     if (!grievance) return res.status(404).json({ message: "Grievance not found" });
+
+    if (grievance.status !== "Verification") {
+      if (grievance.status === "Resolved") {
+        return res.status(400).json({
+          message: grievance.autoClosed
+            ? `The ${getVerificationWindowHours()}-hour verification window has expired and this grievance was automatically marked as Resolved.`
+            : "This grievance has already been resolved and closed.",
+          alreadyResolved: true,
+          autoClosed: Boolean(grievance.autoClosed),
+          grievance,
+        });
+      }
+      return res.status(400).json({
+        message: `Grievance is currently "${grievance.status}" and is not awaiting verification.`,
+        grievance,
+      });
+    }
+
+    // If the 36-hour verification window already elapsed before the background sweep ran, close it atomically now
+    if (isVerificationWindowExpired(grievance)) {
+      const closedGrievance =
+        (await autoCloseGrievanceById({
+          grievanceId: grievance._id,
+          io: req.app?.get("io"),
+        })) || (await Grievance.findById(id));
+
+      if (action === "accept") {
+        return res.json({
+          message: "Grievance resolved and closed successfully",
+          grievance: closedGrievance,
+        });
+      }
+
+      return res.status(400).json({
+        message: `The ${getVerificationWindowHours()}-hour verification window has expired, so this grievance has been automatically marked as Resolved.`,
+        alreadyResolved: true,
+        autoClosed: true,
+        grievance: closedGrievance,
+      });
+    }
 
     let newStatus = "";
     let emailSubject = "";
@@ -1249,6 +1349,18 @@ export const verifyResolution = async (req, res) => {
     }
 
     await grievance.save();
+
+    try {
+      const io = req.app?.get("io");
+      if (io) {
+        io.emit("grievance:updated", {
+          grievanceId: String(grievance._id),
+          userId: grievance.userId,
+          status: grievance.status,
+          autoClosed: Boolean(grievance.autoClosed),
+        });
+      }
+    } catch (_) {}
 
     // 📧 SEND EMAILS
     if (notifyEmails.length > 0) {

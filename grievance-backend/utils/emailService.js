@@ -22,7 +22,7 @@ const transporter = nodemailer.createTransport({
 const chatEmailCooldowns = new Map();
 
 // Periodic cleanup of stale cooldown entries (older than 24 hours)
-setInterval(() => {
+const chatCooldownCleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [key, timestamp] of chatEmailCooldowns.entries()) {
     if (now - timestamp > 24 * 60 * 60 * 1000) {
@@ -30,6 +30,9 @@ setInterval(() => {
     }
   }
 }, 3600000); // Hourly cleanup
+if (typeof chatCooldownCleanupTimer.unref === "function") {
+  chatCooldownCleanupTimer.unref();
+}
 
 const escapeHtml = (unsafe) => {
   if (!unsafe) return "";
@@ -789,6 +792,104 @@ export const sendRoutingReminderEmail = async ({
     return { success: true };
   } catch (error) {
     console.error("⚠️ Failed to send routing reminder email:", error);
+    return { success: false, message: error.message };
+  }
+};
+
+// ============================================================================
+// ⏱️ SEND AUTO-RESOLUTION NOTIFICATION TO STUDENT (36H VERIFICATION TIMEOUT)
+// ============================================================================
+export const sendAutoResolutionEmailToStudent = async ({
+  grievance,
+  verificationWindowHours = 36,
+}) => {
+  try {
+    if (!grievance?.email) return { success: false, message: "No student email" };
+    if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
+      return { success: false, message: "Email credentials not configured" };
+    }
+
+    const ticketDisplayId = grievance._id
+      ? grievance._id.toString().slice(-8).toUpperCase()
+      : "TICKET";
+    const portalUrl = getClientBaseUrl();
+    const emailSubject = `Grievance #${ticketDisplayId} Automatically Marked as Resolved`;
+
+    const remarksHtml = grievance.resolutionRemarks
+      ? `
+        <div style="margin: 18px 0;">
+          <div style="font-weight: 700; color: #166534; font-size: 12px; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px;">
+            Resolution Remarks:
+          </div>
+          <div style="background-color: #f0fdf4; border: 1px solid #bbf7d0; border-left: 4px solid #16a34a; border-radius: 8px; padding: 12px 14px; color: #14532d; font-size: 14px; line-height: 1.5;">
+            ${escapeHtml(grievance.resolutionRemarks)}
+          </div>
+        </div>`
+      : "";
+
+    const emailHtml = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${escapeHtml(emailSubject)}</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f1f5f9; padding: 30px 15px;">
+    <tr>
+      <td align="center">
+        <table width="600" cellpadding="0" cellspacing="0" style="max-width: 600px; width: 100%; background: #ffffff; border-radius: 14px; overflow: hidden; box-shadow: 0 4px 15px rgba(0,0,0,0.06); border: 1px solid #e2e8f0;">
+          <tr>
+            <td style="background: linear-gradient(135deg, #16a34a 0%, #15803d 100%); padding: 24px 30px; color: #ffffff;">
+              <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; color: #dcfce7; font-weight: 700; margin-bottom: 4px;">
+                CT University Grievance Portal
+              </div>
+              <h2 style="margin: 0; font-size: 20px; font-weight: 700; color: #ffffff;">
+                Grievance Automatically Resolved
+              </h2>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 25px 30px; color: #334155; font-size: 14px; line-height: 1.6;">
+              <p style="margin-top: 0;">Dear <strong>${escapeHtml(grievance.name || "Student")}</strong>,</p>
+              <p>
+                No verification response was received within the <strong>${verificationWindowHours}-hour</strong> verification window for your grievance
+                (Ticket <strong>#${ticketDisplayId}</strong>) under <strong>${escapeHtml(grievance.category || "General")}</strong>.
+              </p>
+              <p>
+                As per portal policy, this grievance has now been automatically marked as <strong>Resolved</strong>.
+              </p>
+              ${remarksHtml}
+              <p style="color: #475569; font-size: 13px;">
+                You can log in to your dashboard at <a href="${portalUrl}" style="color: #2563eb;">${escapeHtml(portalUrl)}</a> to view the details and rate the resolution.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color: #f8fafc; padding: 18px 30px; border-top: 1px solid #e2e8f0; text-align: center; color: #94a3b8; font-size: 12px; line-height: 1.5;">
+              <p style="margin: 0;">CT University Grievance Portal &bull; Automated Notification</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+    `;
+
+    await transporter.sendMail({
+      from: process.env.EMAIL_USER,
+      to: grievance.email,
+      subject: emailSubject,
+      html: emailHtml,
+    });
+
+    console.log(`✅ Auto-resolution email sent to ${grievance.email} for Grievance #${ticketDisplayId}`);
+    return { success: true };
+  } catch (error) {
+    console.error("⚠️ Failed to send auto-resolution email:", error);
     return { success: false, message: error.message };
   }
 };
