@@ -334,6 +334,7 @@ function TransportAdminDashboard() {
                     departmentName="Transport"
                     staffMap={staffMap}
                     onSelectGrievance={setSelectedGrievance}
+                    onRefresh={fetchGrievances}
                   />
                 )}
                 {activeTab === "grievances" && (

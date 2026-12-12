@@ -1,3 +1,5 @@
+import { normalizeDeptKey } from "./departmentNormalizer";
+
 /**
  * Grievance Origin & Transfer Classification Helpers
  * 
@@ -136,5 +138,114 @@ export function splitGrievancesByOrigin(grievances = [], currentDeptName) {
     directGrievances,
     forwardedGrievances,
     unassignedForwardedCount
+  };
+}
+
+/**
+ * Checks whether a grievance is currently held by the given department.
+ */
+export function isHeldByDepartment(grievance, departmentName) {
+  if (!grievance || !departmentName) return false;
+  const holdingDept = normalizeDeptKey(grievance?.currentCustodian?.department || grievance?.category || "");
+  const targetDept = normalizeDeptKey(departmentName);
+  if (!holdingDept || !targetDept) return false;
+  return holdingDept === targetDept || holdingDept.includes(targetDept) || targetDept.includes(holdingDept);
+}
+
+/**
+ * Checks whether a grievance is currently assigned to the given staff member ID.
+ */
+export function isAssignedToStaff(grievance, staffId) {
+  if (!grievance || !staffId) return false;
+  const normalizedUser = String(staffId).trim().toUpperCase();
+  if (!normalizedUser) return false;
+
+  const rawAssigned =
+    typeof grievance.assignedTo === "object" && grievance.assignedTo !== null
+      ? (grievance.assignedTo.id || grievance.assignedTo._id || grievance.assignedTo.staffId || "")
+      : (grievance.assignedTo || "");
+  const assignedStaffId = String(rawAssigned).trim().toUpperCase();
+  const custodianStaffId = String(grievance?.currentCustodian?.staffId || "").trim().toUpperCase();
+
+  return Boolean(
+    (assignedStaffId && assignedStaffId === normalizedUser) ||
+    (custodianStaffId && custodianStaffId === normalizedUser)
+  );
+}
+
+/**
+ * Checks whether the given user has already forwarded this grievance once.
+ */
+export function hasUserAlreadyForwarded(grievance, userId) {
+  if (!grievance || !userId || !Array.isArray(grievance.transferHistory)) return false;
+  const normalizedUser = String(userId).trim().toUpperCase();
+  if (!normalizedUser) return false;
+  return grievance.transferHistory.some(
+    (t) => t?.transferredBy && String(t.transferredBy).trim().toUpperCase() === normalizedUser
+  );
+}
+
+/**
+ * Computes row-level action permissions for Transferred Out / Inter-Department tables.
+ *
+ * @param {Object} params
+ * @param {Object} params.grievance
+ * @param {"staff"|"admin"} params.mode
+ * @param {string} params.currentUserId
+ * @param {string} params.currentDepartment
+ */
+export function getTransferredActionPermissions({
+  grievance,
+  mode = "staff",
+  currentUserId = "",
+  currentDepartment = ""
+}) {
+  const isResolved = grievance?.status === "Resolved";
+  const isRejected = grievance?.status === "Rejected";
+  const isClosed = isResolved || isRejected;
+
+  const isCurrentAssignee = isAssignedToStaff(grievance, currentUserId);
+  const isHeldDept = isHeldByDepartment(grievance, currentDepartment);
+  const isFacultyAssigned = Boolean(
+    grievance?.assignedTo ||
+    grievance?.currentCustodian?.staffId ||
+    grievance?.status === "Assigned"
+  );
+  const alreadyForwarded = hasUserAlreadyForwarded(grievance, currentUserId);
+
+  const isHeldByCurrentOwner = mode === "admin" ? isHeldDept : isCurrentAssignee;
+
+  const canResolve = isHeldByCurrentOwner && !isClosed;
+  const canReject = isHeldByCurrentOwner && !isClosed;
+
+  let canForward = false;
+  let forwardBlockedReason = "";
+
+  if (isHeldByCurrentOwner) {
+    if (isClosed) {
+      forwardBlockedReason = `Cannot forward a ${grievance.status.toLowerCase()} grievance`;
+    } else if (alreadyForwarded) {
+      forwardBlockedReason = "You have already forwarded this grievance once";
+    } else if (mode === "admin" && isFacultyAssigned && !isCurrentAssignee) {
+      forwardBlockedReason = "Only the currently assigned faculty member can forward an assigned grievance";
+    } else {
+      canForward = true;
+    }
+  }
+
+  const holdingDept = grievance?.currentCustodian?.department || grievance?.category || "Another Dept";
+  const lockLabel = !isHeldByCurrentOwner ? `Held by ${holdingDept}` : "";
+
+  return {
+    isHeldByCurrentOwner,
+    isClosed,
+    isResolved,
+    isRejected,
+    isCurrentAssignee,
+    canResolve,
+    canReject,
+    canForward,
+    forwardBlockedReason,
+    lockLabel
   };
 }

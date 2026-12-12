@@ -342,6 +342,7 @@ function AccountAdminDashboard() {
             departmentName="Accounts"
             staffMap={staffMap}
             onSelectGrievance={setSelectedGrievance}
+            onRefresh={fetchGrievances}
           />
         )}
         {activeTab === "grievances" && (

@@ -1,6 +1,10 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { RerouteIcon, UserIcon, AlertCircleIcon, RefreshIcon } from "./Icons";
 import { UserRoleBadge } from "../utils/userRoleHelper";
+import TransferredActionDropdown from "./TransferredActionDropdown";
+import TransferDepartmentModal from "./TransferDepartmentModal";
+import RejectGrievanceModal from "./RejectGrievanceModal";
+import { getTransferredActionPermissions } from "../utils/grievanceClassification";
 
 const formatDate = (dateString) => {
   if (!dateString) return "N/A";
@@ -13,13 +17,25 @@ const formatDate = (dateString) => {
   });
 };
 
-function InterDepartmentTracker({ departmentName, staffMap = {}, onSelectGrievance, embedded = false }) {
+function InterDepartmentTracker({ departmentName, staffMap = {}, onSelectGrievance, embedded = false, onRefresh }) {
   const [grievances, setGrievances] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
+  const [msg, setMsg] = useState("");
+  const [statusType, setStatusType] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
   const [deptFilter, setDeptFilter] = useState("All");
+  const [transferModalGrievance, setTransferModalGrievance] = useState(null);
+  const [rejectPopup, setRejectPopup] = useState(null);
+  const [rejectionReason, setRejectionReason] = useState("");
+  const [isSubmittingReject, setIsSubmittingReject] = useState(false);
+
+  const currentUserId = (localStorage.getItem("grievance_id") || "").toString().trim().toUpperCase();
+  const currentUserName =
+    localStorage.getItem("grievance_user_name") ||
+    localStorage.getItem("grievance_name") ||
+    "Department Admin";
 
   const fetchTransfers = useCallback(async () => {
     if (!departmentName) return;
@@ -50,6 +66,80 @@ function InterDepartmentTracker({ departmentName, staffMap = {}, onSelectGrievan
   useEffect(() => {
     fetchTransfers();
   }, [fetchTransfers]);
+
+  const showNotice = (text, type = "success") => {
+    setMsg(text);
+    setStatusType(type);
+    setTimeout(() => setMsg(""), 4000);
+  };
+
+  const handleResolve = async (g) => {
+    const confirmMsg = g.assignedTo
+      ? `Professional Action Required\n\nThis grievance is currently assigned to Staff ID: ${g.assignedTo}.\n\nMarking it as 'Resolved' will close the ticket and override the active assignment.\n\nAre you sure you want to proceed?`
+      : "Are you sure you want to mark this grievance as Resolved?";
+
+    if (!window.confirm(confirmMsg)) return;
+
+    showNotice("Updating status...", "info");
+    try {
+      const res = await fetch(
+        `${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/grievances/update/${g._id}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "Resolved", resolvedBy: currentUserId }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Update failed");
+
+      setGrievances((prev) =>
+        prev.map((item) => (item._id === g._id ? { ...item, ...data.grievance } : item))
+      );
+      showNotice("Status updated successfully!", "success");
+      fetchTransfers();
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      showNotice(`Error: ${err.message}`, "error");
+    }
+  };
+
+  const handleRejectSubmit = async () => {
+    if (!rejectionReason || rejectionReason.trim().length < 5) {
+      alert("Please enter a valid rejection reason (minimum 5 characters).");
+      return;
+    }
+    setIsSubmittingReject(true);
+    try {
+      const res = await fetch(
+        `${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/grievances/reject/${rejectPopup._id}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            reason: rejectionReason.trim(),
+            rejectedBy: currentUserId,
+            rejectedByName: currentUserName,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Failed to reject grievance");
+
+      setGrievances((prev) =>
+        prev.map((item) => (item._id === rejectPopup._id ? { ...item, ...data.grievance } : item))
+      );
+      setRejectPopup(null);
+      setRejectionReason("");
+      showNotice("Grievance rejected successfully.", "success");
+      fetchTransfers();
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      alert(`Error: ${err.message}`);
+    } finally {
+      setIsSubmittingReject(false);
+    }
+  };
 
   // Extract all unique departments present in transfers
   const uniqueDepartments = Array.from(
@@ -296,6 +386,9 @@ function InterDepartmentTracker({ departmentName, staffMap = {}, onSelectGrievan
         </div>
       </div>
 
+      {/* Feedback banner */}
+      {msg && <div className={`alert-box ${statusType}`}>{msg}</div>}
+
       {/* Error state */}
       {errorMsg && (
         <div
@@ -471,26 +564,25 @@ function InterDepartmentTracker({ departmentName, staffMap = {}, onSelectGrievan
                         </div>
                       </td>
 
-                      <td style={{ padding: "12px 16px", textAlign: "center" }}>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (onSelectGrievance) onSelectGrievance(g);
+                      <td
+                        className="action-cell"
+                        onClick={(e) => e.stopPropagation()}
+                        style={{ padding: "12px 16px", textAlign: "center" }}
+                      >
+                        <TransferredActionDropdown
+                          grievance={g}
+                          mode="admin"
+                          currentUserId={currentUserId}
+                          currentDepartment={departmentName}
+                          viewLabel="View Journey"
+                          onViewDetails={onSelectGrievance}
+                          onResolve={handleResolve}
+                          onReject={(item) => {
+                            setRejectPopup(item);
+                            setRejectionReason("");
                           }}
-                          style={{
-                            padding: "6px 12px",
-                            backgroundColor: "#2563eb",
-                            color: "white",
-                            border: "none",
-                            borderRadius: "6px",
-                            fontWeight: "600",
-                            fontSize: "0.8rem",
-                            cursor: "pointer",
-                            boxShadow: "0 2px 4px rgba(37, 99, 235, 0.2)",
-                          }}
-                        >
-                          View Journey
-                        </button>
+                          onForward={setTransferModalGrievance}
+                        />
                       </td>
                     </tr>
                   );
@@ -556,32 +648,134 @@ function InterDepartmentTracker({ departmentName, staffMap = {}, onSelectGrievan
                     </div>
                   </div>
 
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (onSelectGrievance) onSelectGrievance(g);
-                    }}
-                    style={{
-                      width: "100%",
-                      padding: "8px",
-                      background: "#2563eb",
-                      color: "white",
-                      border: "none",
-                      borderRadius: "6px",
-                      fontWeight: "600",
-                      fontSize: "0.82rem",
-                      cursor: "pointer",
-                      marginTop: "4px",
-                    }}
-                  >
-                    View Custody Journey ➔
-                  </button>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "4px" }} onClick={(e) => e.stopPropagation()}>
+                    {(() => {
+                      const perms = getTransferredActionPermissions({
+                        grievance: g,
+                        mode: "admin",
+                        currentUserId,
+                        currentDepartment: departmentName
+                      });
+                      return (
+                        <>
+                          {perms.isHeldByCurrentOwner && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={!perms.canResolve}
+                                onClick={() => handleResolve(g)}
+                                style={{
+                                  flex: "1 1 auto",
+                                  padding: "8px",
+                                  background: "#16a34a",
+                                  color: "white",
+                                  border: "none",
+                                  borderRadius: "6px",
+                                  fontWeight: "600",
+                                  fontSize: "0.8rem",
+                                  cursor: perms.canResolve ? "pointer" : "not-allowed",
+                                  opacity: perms.canResolve ? 1 : 0.5,
+                                }}
+                              >
+                                Resolve
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!perms.canReject}
+                                onClick={() => {
+                                  setRejectPopup(g);
+                                  setRejectionReason("");
+                                }}
+                                style={{
+                                  flex: "1 1 auto",
+                                  padding: "8px",
+                                  background: "#ef4444",
+                                  color: "white",
+                                  border: "none",
+                                  borderRadius: "6px",
+                                  fontWeight: "600",
+                                  fontSize: "0.8rem",
+                                  cursor: perms.canReject ? "pointer" : "not-allowed",
+                                  opacity: perms.canReject ? 1 : 0.5,
+                                }}
+                              >
+                                Reject
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!perms.canForward}
+                                title={perms.forwardBlockedReason || "Forward to another department"}
+                                onClick={() => setTransferModalGrievance(g)}
+                                style={{
+                                  flex: "1 1 auto",
+                                  padding: "8px",
+                                  background: "#eff6ff",
+                                  color: "#1d4ed8",
+                                  border: "1px solid #bfdbfe",
+                                  borderRadius: "6px",
+                                  fontWeight: "600",
+                                  fontSize: "0.8rem",
+                                  cursor: perms.canForward ? "pointer" : "not-allowed",
+                                  opacity: perms.canForward ? 1 : 0.5,
+                                }}
+                              >
+                                Forward
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onSelectGrievance && onSelectGrievance(g)}
+                            style={{
+                              flex: "1 1 100%",
+                              padding: "8px",
+                              background: "#2563eb",
+                              color: "white",
+                              border: "none",
+                              borderRadius: "6px",
+                              fontWeight: "600",
+                              fontSize: "0.82rem",
+                              cursor: "pointer",
+                            }}
+                          >
+                            View Custody Journey ➔
+                          </button>
+                        </>
+                      );
+                    })()}
+                  </div>
                 </div>
               );
             })}
           </div>
         </>
       )}
+
+      {transferModalGrievance && (
+        <TransferDepartmentModal
+          grievance={transferModalGrievance}
+          onClose={() => setTransferModalGrievance(null)}
+          onTransferred={(message) => {
+            showNotice(message || "Grievance forwarded to department successfully!", "success");
+            setTransferModalGrievance(null);
+            fetchTransfers();
+            if (onRefresh) onRefresh();
+          }}
+        />
+      )}
+
+      <RejectGrievanceModal
+        grievance={rejectPopup}
+        rejectionReason={rejectionReason}
+        setRejectionReason={setRejectionReason}
+        isSubmitting={isSubmittingReject}
+        isAdminView={true}
+        onClose={() => {
+          setRejectPopup(null);
+          setRejectionReason("");
+        }}
+        onSubmit={handleRejectSubmit}
+      />
     </div>
   );
 }

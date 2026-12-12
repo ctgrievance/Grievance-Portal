@@ -336,6 +336,7 @@ function CRCAdminDashboard() {
             departmentName="CRC (Placement)"
             staffMap={staffMap}
             onSelectGrievance={setSelectedGrievance}
+            onRefresh={fetchGrievances}
           />
         )}
         {activeTab === "grievances" && (

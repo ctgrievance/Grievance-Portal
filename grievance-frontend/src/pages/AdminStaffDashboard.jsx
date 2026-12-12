@@ -11,6 +11,10 @@ import { playNotificationSound } from "../utils/soundAlert";
 import ExportPreviewModal from "../components/ExportPreviewModal";
 import GrievanceDetailsModal from "../components/GrievanceDetailsModal";
 import TransferDepartmentModal from "../components/TransferDepartmentModal";
+import TransferredActionDropdown from "../components/TransferredActionDropdown";
+import RejectGrievanceModal from "../components/RejectGrievanceModal";
+import StaffDashboardOverview from "../components/StaffDashboardOverview";
+import { getTransferredActionPermissions } from "../utils/grievanceClassification";
 import ctLogo from "../assets/ct-logo.png";
 import AdminStudentRecords from "../components/AdminStudentRecords";
 import StaffRecordsTab from "../components/StaffRecordsTab";
@@ -19,7 +23,7 @@ import useDepartmentPermissions from "../hooks/useDepartmentPermissions";
 import {
   ClipboardIcon, PaperclipIcon, TrashIcon, CheckCircleIcon, XIcon, UserIcon, AlertCircleIcon, ShieldIcon,
   StarIcon, EditIcon, BellIcon, DownloadIcon, EyeIcon, ClockIcon, ZapIcon, RepeatIcon, RefreshIcon, RerouteIcon, MessageCircleIcon,
-  GraduationCapIcon, UsersIcon, DynamicSpinner, DynamicLoadingState
+  GraduationCapIcon, UsersIcon, HomeIcon, DynamicSpinner, DynamicLoadingState
 } from "../components/Icons";
 import { UserRoleBadge } from "../utils/userRoleHelper";
 import ProfileHeaderButton from "../components/ProfileHeaderButton";
@@ -100,6 +104,7 @@ function AdminStaffDashboard() {
 
   // UI State
   const VALID_STAFF_ADMIN_TABS = [
+    "dashboard",
     "assigned",
     "pool",
     "ratings",
@@ -118,7 +123,7 @@ function AdminStaffDashboard() {
     if (urlTab && VALID_STAFF_ADMIN_TABS.includes(urlTab)) return urlTab;
     const saved = localStorage.getItem("staff_admin_active_tab")?.toLowerCase();
     if (saved && VALID_STAFF_ADMIN_TABS.includes(saved)) return saved;
-    return "assigned";
+    return "dashboard";
   };
   const [activeTab, setActiveTabState] = useState(getInitialTab);
 
@@ -535,6 +540,13 @@ function AdminStaffDashboard() {
       setGrievances((prev) =>
         prev.map((g) => (g._id === id ? data.grievance : g))
       );
+      setTransferredGrievances((prev) =>
+        prev.map((g) => (g._id === id ? { ...g, ...data.grievance } : g))
+      );
+      if (selectedGrievance && selectedGrievance._id === id) {
+        setSelectedGrievance((prev) => ({ ...prev, ...data.grievance }));
+      }
+      fetchTransferredGrievances();
     } catch (err) {
       console.error("Error updating grievance:", err);
       setMsg(`Error: ${err.message}`);
@@ -603,8 +615,11 @@ function AdminStaffDashboard() {
       setGrievances((prev) =>
         prev.map((g) => (g._id === rejectPopup._id ? data.grievance : g))
       );
+      setTransferredGrievances((prev) =>
+        prev.map((g) => (g._id === rejectPopup._id ? { ...g, ...data.grievance } : g))
+      );
       if (selectedGrievance && selectedGrievance._id === rejectPopup._id) {
-        setSelectedGrievance(data.grievance);
+        setSelectedGrievance((prev) => ({ ...prev, ...data.grievance }));
       }
       setRejectPopup(null);
       setRejectionReason("");
@@ -733,12 +748,14 @@ function AdminStaffDashboard() {
     }
   };
 
-  // Load my submissions when tab changes
-  useEffect(() => { if (activeTab === "mine") fetchMySubmissions(); }, [activeTab]);
+  // Load my submissions when tab changes or on dashboard
+  useEffect(() => {
+    if (activeTab === "mine" || activeTab === "dashboard") fetchMySubmissions();
+  }, [activeTab]);
 
   useEffect(() => {
-    if (activeTab === "transferred") fetchTransferredGrievances();
-    if (activeTab === "ratings") fetchMyRatings();
+    if (activeTab === "transferred" || activeTab === "dashboard") fetchTransferredGrievances();
+    if (activeTab === "ratings" || activeTab === "dashboard") fetchMyRatings();
   }, [activeTab, fetchTransferredGrievances, fetchMyRatings]);
 
   //  Fetch Pool Accept Grievances
@@ -811,6 +828,7 @@ function AdminStaffDashboard() {
       if (res.ok) {
         setGrievances(prev => prev.filter(g => g._id !== id));
         setMyGrievances(prev => prev.filter(g => g._id !== id));
+        setTransferredGrievances(prev => prev.filter(g => g._id !== id));
         setSelectedGrievance(null);
         setMsg("Grievance removed from view.");
         setStatusType("success");
@@ -998,6 +1016,7 @@ function AdminStaffDashboard() {
         }}
         mobileTitle="Admin Staff Dashboard"
         tabs={[
+          { id: "dashboard", label: "Dashboard", IconComponent: HomeIcon, isVisible: true },
           { id: "assigned", label: "My Assigned Tasks", IconComponent: ClipboardIcon, isVisible: true },
           { id: "pool", label: poolGrievances.length > 0 ? `Pool Accept Queue (${poolGrievances.length})` : "Pool Accept Queue", IconComponent: ClipboardIcon, isVisible: true },
           { id: "ratings", label: `My Ratings (${ratingData.totalRatings > 0 ? Number(ratingData.averageRating).toFixed(1) : 0})`, IconComponent: StarIcon, isVisible: true },
@@ -1077,6 +1096,38 @@ function AdminStaffDashboard() {
         {activeTab !== "student_records" && activeTab !== "staff_records" && activeTab !== "registered_users" && (
           <div className="card">
             {msg && <div className={`alert-box ${statusType}`}>{msg}</div>}
+
+            {/* TAB 0: DASHBOARD OVERVIEW */}
+            {activeTab === "dashboard" && (
+              <StaffDashboardOverview
+                assignedGrievances={grievances}
+                myGrievances={myGrievances}
+                transferredGrievances={transferredGrievances}
+                poolGrievances={poolGrievances}
+                showPoolCard={true}
+                hasAssignedTab={true}
+                ratingData={ratingData}
+                staffMap={staffMap}
+                currentUserId={staffId}
+                currentDepartment={myDepartment}
+                loading={loading || loadingMine || loadingTransferred}
+                onSelectGrievance={setSelectedGrievance}
+                onSwitchTab={setActiveTab}
+                onResolve={(item) => updateStatus(item._id, "Resolved")}
+                onReject={(item) => {
+                  setRejectPopup(item);
+                  setRejectionReason("");
+                }}
+                onForward={setTransferModalGrievance}
+                onRefresh={() => {
+                  fetchAssignedGrievances();
+                  fetchMySubmissions();
+                  fetchTransferredGrievances();
+                  fetchPoolGrievances();
+                  fetchMyRatings();
+                }}
+              />
+            )}
 
             {/* TAB 1: ASSIGNED TASKS */}
             {activeTab === "assigned" && (
@@ -2046,7 +2097,11 @@ function AdminStaffDashboard() {
                             ).slice(-1)[0] || g.transferHistory?.slice(-1)[0];
 
                             return (
-                              <tr key={g._id} style={{ verticalAlign: "middle" }}>
+                              <tr
+                                key={g._id}
+                                onClick={() => setSelectedGrievance(g)}
+                                style={{ verticalAlign: "middle", cursor: "pointer" }}
+                              >
                                 <td style={{ padding: "12px 14px", whiteSpace: "nowrap" }}>
                                   <span style={{ fontWeight: "700", fontFamily: "monospace", color: "#2563eb", fontSize: "0.88rem" }}>
                                     #{g._id.slice(-6)}
@@ -2136,26 +2191,24 @@ function AdminStaffDashboard() {
                                     <span style={{ color: "#94a3b8", fontStyle: "italic" }}>Unassigned</span>
                                   )}
                                 </td>
-                                <td style={{ textAlign: "center", padding: "12px 14px", whiteSpace: "nowrap" }}>
-                                  <button
-                                    onClick={() => setSelectedGrievance(g)}
-                                    style={{
-                                      padding: "6px 14px",
-                                      backgroundColor: "#2563eb",
-                                      color: "white",
-                                      border: "none",
-                                      borderRadius: "6px",
-                                      fontWeight: "600",
-                                      fontSize: "0.8rem",
-                                      cursor: "pointer",
-                                      transition: "background 0.15s",
-                                      whiteSpace: "nowrap"
+                                <td
+                                  className="action-cell"
+                                  onClick={(e) => e.stopPropagation()}
+                                  style={{ textAlign: "center", padding: "12px 14px", whiteSpace: "nowrap" }}
+                                >
+                                  <TransferredActionDropdown
+                                    grievance={g}
+                                    mode="staff"
+                                    currentUserId={staffId}
+                                    currentDepartment={myDepartment}
+                                    onViewDetails={setSelectedGrievance}
+                                    onResolve={(item) => updateStatus(item._id, "Resolved")}
+                                    onReject={(item) => {
+                                      setRejectPopup(item);
+                                      setRejectionReason("");
                                     }}
-                                    onMouseEnter={(e) => (e.target.style.backgroundColor = "#1d4ed8")}
-                                    onMouseLeave={(e) => (e.target.style.backgroundColor = "#2563eb")}
-                                  >
-                                    View Details
-                                  </button>
+                                    onForward={setTransferModalGrievance}
+                                  />
                                 </td>
                               </tr>
                             );
@@ -2222,13 +2275,58 @@ function AdminStaffDashboard() {
                             <div className="staff-mcard-footer" onClick={(e) => e.stopPropagation()}>
                               <span className="staff-mcard-hint" onClick={() => setSelectedGrievance(g)}>Tap for details ➔</span>
                               <div className="staff-mcard-actions">
-                                <button
-                                  type="button"
-                                  className="staff-mcard-btn chat"
-                                  onClick={() => setSelectedGrievance(g)}
-                                >
-                                  View
-                                </button>
+                                {(() => {
+                                  const perms = getTransferredActionPermissions({
+                                    grievance: g,
+                                    mode: "staff",
+                                    currentUserId: staffId,
+                                    currentDepartment: myDepartment
+                                  });
+                                  return (
+                                    <>
+                                      {perms.isHeldByCurrentOwner && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            className="staff-mcard-btn resolve"
+                                            disabled={!perms.canResolve}
+                                            onClick={() => updateStatus(g._id, "Resolved")}
+                                          >
+                                            Resolve
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="staff-mcard-btn reject"
+                                            disabled={!perms.canReject}
+                                            onClick={() => {
+                                              setRejectPopup(g);
+                                              setRejectionReason("");
+                                            }}
+                                          >
+                                            Reject
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="staff-mcard-btn"
+                                            disabled={!perms.canForward}
+                                            title={perms.forwardBlockedReason || "Forward to another department"}
+                                            style={{ background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe" }}
+                                            onClick={() => setTransferModalGrievance(g)}
+                                          >
+                                            Forward
+                                          </button>
+                                        </>
+                                      )}
+                                      <button
+                                        type="button"
+                                        className="staff-mcard-btn chat"
+                                        onClick={() => setSelectedGrievance(g)}
+                                      >
+                                        View
+                                      </button>
+                                    </>
+                                  );
+                                })()}
                               </div>
                             </div>
                           </div>
@@ -2260,7 +2358,7 @@ function AdminStaffDashboard() {
               <GrievanceDetailsModal
                 grievance={selectedGrievance}
                 staffMap={staffMap}
-                canTransfer={activeTab !== "transferred" && activeTab !== "mine"}
+                canTransfer={activeTab !== "mine"}
                 onClose={() => setSelectedGrievance(null)}
                 onDelete={activeTab !== "mine" ? handleDeleteGrievance : null}
                 onReject={activeTab !== "mine" ? (g) => {
@@ -2407,93 +2505,17 @@ function AdminStaffDashboard() {
       )}
 
       {/* --- STAFF REJECTION MODAL --- */}
-      {rejectPopup && (
-        <div style={{
-          position: "fixed", top: 0, left: 0, width: "100%", height: "100%",
-          background: "rgba(15, 23, 42, 0.65)", display: "flex", justifyContent: "center", alignItems: "center", zIndex: 2500,
-          backdropFilter: "blur(4px)"
-        }}>
-          <div style={{
-            background: "white", padding: "26px", borderRadius: "14px", width: "470px", maxWidth: "92%",
-            boxShadow: "0 20px 40px rgba(0,0,0,0.2)", position: "relative", animation: "modalFadeIn 0.2s ease-out"
-          }}>
-            <button
-              onClick={() => { setRejectPopup(null); setRejectionReason(""); }}
-              style={{ position: "absolute", top: "14px", right: "14px", background: "none", border: "none", cursor: "pointer", color: "#64748b" }}
-            >
-              <XIcon />
-            </button>
-            <div style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "14px" }}>
-              <div style={{ background: "#fee2e2", padding: "10px", borderRadius: "10px", color: "#ef4444", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                <AlertCircleIcon width="24" height="24" />
-              </div>
-              <div>
-                <h3 style={{ margin: 0, fontSize: "1.2rem", color: "#0f172a" }}>Reject Grievance</h3>
-                <span style={{ fontSize: "0.8rem", color: "#64748b" }}>
-                  Ticket #{rejectPopup._id?.slice(-8).toUpperCase()} &bull; {rejectPopup.category}
-                </span>
-              </div>
-            </div>
-
-            <div style={{
-              background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px",
-              padding: "10px 14px", marginBottom: "16px", fontSize: "0.82rem", color: "#1e40af", lineHeight: "1.45"
-            }}>
-              <strong style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}><AlertCircleIcon width="14" height="14" style={{ verticalAlign: "middle" }} /> Notice to Department Administrator:</strong> When you reject, your Department Administrator will be automatically notified via email with your explanation (just to inform, not a permission).
-            </div>
-
-            <p style={{ margin: "0 0 8px 0", fontSize: "0.85rem", color: "#334155", fontWeight: "600" }}>
-              Student: <span style={{ fontWeight: "400", color: "#64748b" }}>{rejectPopup.name} {rejectPopup.studentRegId ? `(${rejectPopup.studentRegId})` : ""}</span>
-            </p>
-
-            <div style={{ marginBottom: "18px" }}>
-              <label style={{ display: "block", marginBottom: "6px", fontWeight: "600", fontSize: "0.88rem", color: "#1e293b" }}>
-                Rejection Reason <span style={{ color: "#ef4444" }}>*</span>
-              </label>
-              <textarea
-                value={rejectionReason}
-                onChange={(e) => setRejectionReason(e.target.value)}
-                placeholder="Explain clearly why this grievance is being rejected (e.g. out of university policy, duplicate ticket, invalid details)..."
-                rows={4}
-                style={{
-                  width: "100%", padding: "10px 12px", border: "1.5px solid #cbd5e1", borderRadius: "8px",
-                  fontSize: "0.9rem", resize: "vertical", boxSizing: "border-box", fontFamily: "inherit"
-                }}
-              />
-              <div style={{ display: "flex", justifyContent: "space-between", marginTop: "4px", fontSize: "0.75rem", color: "#94a3b8" }}>
-                <span>Minimum 5 characters required</span>
-                <span>{rejectionReason.length} chars</span>
-              </div>
-            </div>
-
-            <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
-              <button
-                type="button"
-                onClick={() => { setRejectPopup(null); setRejectionReason(""); }}
-                disabled={isSubmittingReject}
-                style={{
-                  padding: "9px 18px", background: "#f1f5f9", color: "#475569", border: "none",
-                  borderRadius: "8px", fontWeight: "600", cursor: "pointer", fontSize: "0.88rem"
-                }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleRejectGrievance}
-                disabled={isSubmittingReject || rejectionReason.trim().length < 5}
-                style={{
-                  padding: "9px 20px", background: "#ef4444", color: "white", border: "none",
-                  borderRadius: "8px", fontWeight: "600", cursor: (isSubmittingReject || rejectionReason.trim().length < 5) ? "not-allowed" : "pointer",
-                  opacity: (isSubmittingReject || rejectionReason.trim().length < 5) ? 0.6 : 1, fontSize: "0.88rem"
-                }}
-              >
-                {isSubmittingReject ? "Rejecting & Notifying..." : "Confirm Rejection"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <RejectGrievanceModal
+        grievance={rejectPopup}
+        rejectionReason={rejectionReason}
+        setRejectionReason={setRejectionReason}
+        isSubmitting={isSubmittingReject}
+        onClose={() => {
+          setRejectPopup(null);
+          setRejectionReason("");
+        }}
+        onSubmit={handleRejectGrievance}
+      />
 
       {/* Export Modal */}
       <ExportPreviewModal isOpen={showExportModal} onClose={() => setShowExportModal(false)} grievances={getFilteredData(grievances, "assigned")} staffMap={staffMap} onExport={handleExportSelected} />

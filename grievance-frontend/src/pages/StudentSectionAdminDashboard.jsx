@@ -326,6 +326,7 @@ function StudentSectionAdminDashboard() {
             departmentName="Student Section"
             staffMap={staffMap}
             onSelectGrievance={setSelectedGrievance}
+            onRefresh={fetchGrievances}
           />
         )}
         {activeTab === "grievances" && (

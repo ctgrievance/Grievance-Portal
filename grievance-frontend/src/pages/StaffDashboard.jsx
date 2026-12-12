@@ -2,8 +2,12 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import "../styles/Dashboard.css";
-import { ClipboardIcon, PaperclipIcon, TrashIcon, AlertCircleIcon, XIcon, UserIcon, StarIcon, EditIcon, CheckCircleIcon, ShieldIcon, ZapIcon, RepeatIcon, RefreshIcon, RerouteIcon, BuildingIcon, ClockIcon, LockIcon, DynamicSpinner, DynamicLoadingState } from "../components/Icons";
+import { ClipboardIcon, PaperclipIcon, TrashIcon, AlertCircleIcon, UserIcon, StarIcon, EditIcon, CheckCircleIcon, ShieldIcon, ZapIcon, RepeatIcon, RefreshIcon, RerouteIcon, BuildingIcon, ClockIcon, LockIcon, HomeIcon, DynamicSpinner, DynamicLoadingState } from "../components/Icons";
 import GrievanceDetailsModal from "../components/GrievanceDetailsModal";
+import TransferDepartmentModal from "../components/TransferDepartmentModal";
+import TransferredActionDropdown from "../components/TransferredActionDropdown";
+import RejectGrievanceModal from "../components/RejectGrievanceModal";
+import StaffDashboardOverview from "../components/StaffDashboardOverview";
 import ProfileHeaderButton from "../components/ProfileHeaderButton";
 import GenericAdminNavbar from "../components/GenericAdminNavbar";
 import DepartmentFilterBar from "../components/DepartmentFilterBar";
@@ -44,13 +48,13 @@ function StaffDashboard() {
   const userId = localStorage.getItem("grievance_id"); // e.g. STF001
 
   // UI State with persistence
-  const VALID_STAFF_TABS = ["submit", "mine", "ratings", "transferred"];
+  const VALID_STAFF_TABS = ["dashboard", "submit", "mine", "ratings", "transferred"];
   const getInitialTab = () => {
     const urlTab = searchParams.get("tab")?.toLowerCase();
     if (urlTab && VALID_STAFF_TABS.includes(urlTab)) return urlTab;
     const saved = localStorage.getItem("staff_general_active_tab")?.toLowerCase();
     if (saved && VALID_STAFF_TABS.includes(saved)) return saved;
-    return "submit";
+    return "dashboard";
   };
   const [activeTab, setActiveTabState] = useState(getInitialTab);
 
@@ -118,6 +122,7 @@ function StaffDashboard() {
 
   //  State for "See More" Details Popup
   const [selectedGrievance, setSelectedGrievance] = useState(null);
+  const [transferModalGrievance, setTransferModalGrievance] = useState(null);
 
   //  STAFF REJECTION POPUP STATE
   const [rejectPopup, setRejectPopup] = useState(null);
@@ -133,8 +138,29 @@ function StaffDashboard() {
   });
 
   const [staffMap, setStaffMap] = useState({});
+  const [assignedGrievances, setAssignedGrievances] = useState([]);
+  const [loadingAssigned, setLoadingAssigned] = useState(false);
   const [transferredGrievances, setTransferredGrievances] = useState([]);
   const [loadingTransferred, setLoadingTransferred] = useState(false);
+
+  const fetchAssignedGrievances = useCallback(async () => {
+    if (!userId) return;
+    setLoadingAssigned(true);
+    try {
+      const token = localStorage.getItem("grievance_token");
+      const res = await fetch(`${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/grievances/assigned/${userId}`, {
+        headers: { "Authorization": `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setAssignedGrievances(Array.isArray(data) ? data : []);
+      }
+    } catch (err) {
+      console.error("Error fetching assigned grievances:", err);
+    } finally {
+      setLoadingAssigned(false);
+    }
+  }, [userId]);
 
   const fetchTransferredGrievances = useCallback(async () => {
     if (!userId) return;
@@ -192,13 +218,19 @@ function StaffDashboard() {
   useEffect(() => {
     fetchMyRatings();
     fetchStaffNames();
+    fetchAssignedGrievances();
     fetchTransferredGrievances();
-  }, [fetchMyRatings, fetchStaffNames, fetchTransferredGrievances]);
+  }, [fetchMyRatings, fetchStaffNames, fetchAssignedGrievances, fetchTransferredGrievances]);
 
   useEffect(() => {
+    if (activeTab === "dashboard") {
+      fetchAssignedGrievances();
+      fetchTransferredGrievances();
+      fetchMyRatings();
+    }
     if (activeTab === "transferred") fetchTransferredGrievances();
     if (activeTab === "ratings") fetchMyRatings();
-  }, [activeTab, fetchTransferredGrievances, fetchMyRatings]);
+  }, [activeTab, fetchAssignedGrievances, fetchTransferredGrievances, fetchMyRatings]);
 
   // Route protection
   useEffect(() => {
@@ -333,6 +365,8 @@ function StaffDashboard() {
       });
       if (res.ok) {
         setMyGrievances(prev => prev.filter(g => g._id !== id));
+        setAssignedGrievances(prev => prev.filter(g => g._id !== id));
+        setTransferredGrievances(prev => prev.filter(g => g._id !== id));
         setSelectedGrievance(null);
         setMsg("Grievance removed from view.");
         setStatusType("success");
@@ -371,8 +405,14 @@ function StaffDashboard() {
       setMyGrievances((prev) =>
         prev.map((g) => (g._id === rejectPopup._id ? data.grievance : g))
       );
+      setAssignedGrievances((prev) =>
+        prev.map((g) => (g._id === rejectPopup._id ? { ...g, ...data.grievance } : g))
+      );
+      setTransferredGrievances((prev) =>
+        prev.map((g) => (g._id === rejectPopup._id ? { ...g, ...data.grievance } : g))
+      );
       if (selectedGrievance && selectedGrievance._id === rejectPopup._id) {
-        setSelectedGrievance(data.grievance);
+        setSelectedGrievance((prev) => ({ ...prev, ...data.grievance }));
       }
       setRejectPopup(null);
       setRejectionReason("");
@@ -489,6 +529,42 @@ function StaffDashboard() {
     }
   };
 
+  const handleResolveGrievance = async (grievance) => {
+    setMsg("Updating grievance status...");
+    setStatusType("info");
+    try {
+      const res = await fetch(`${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/grievances/update/${grievance._id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: "Resolved",
+          resolvedBy: userId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Update failed");
+
+      setMsg("Resolution submitted for verification!");
+      setStatusType("success");
+      setAssignedGrievances((prev) =>
+        prev.map((item) => (item._id === grievance._id ? { ...item, ...data.grievance } : item))
+      );
+      setTransferredGrievances((prev) =>
+        prev.map((item) => (item._id === grievance._id ? { ...item, ...data.grievance } : item))
+      );
+      if (selectedGrievance && selectedGrievance._id === grievance._id) {
+        setSelectedGrievance((prev) => ({ ...prev, ...data.grievance }));
+      }
+      fetchAssignedGrievances();
+      fetchTransferredGrievances();
+      setTimeout(() => setMsg(""), 4000);
+    } catch (err) {
+      console.error("Error resolving grievance:", err);
+      setMsg(`Error: ${err.message}`);
+      setStatusType("error");
+    }
+  };
+
   //  FILTER LOGIC
   const filteredMyGrievances = myGrievances.filter((g) => {
     const matchStaff = (g.assignedTo || "").toLowerCase().includes(searchStaffId.toLowerCase()) || (staffMap[g.assignedTo] || "").toLowerCase().includes(searchStaffId.toLowerCase());
@@ -600,6 +676,7 @@ function StaffDashboard() {
         setActiveTab={setActiveTab}
         mobileTitle="Staff Dashboard"
         tabs={[
+          { id: "dashboard", label: "Dashboard", IconComponent: HomeIcon, isVisible: true },
           { id: "ratings", label: `My Ratings (${ratingData.totalRatings > 0 ? Number(ratingData.averageRating).toFixed(1) : 0})`, IconComponent: StarIcon, isVisible: true },
           { id: "submit", label: "Submit Grievance", IconComponent: EditIcon, isVisible: true },
           { id: "mine", label: "My Submissions", IconComponent: ClipboardIcon, isVisible: true },
@@ -610,6 +687,34 @@ function StaffDashboard() {
       <main className="dashboard-body">
         <div className="card">
           {msg && <div className={`alert-box ${statusType}`}>{msg}</div>}
+
+          {/* TAB 0: DASHBOARD OVERVIEW */}
+          {activeTab === "dashboard" && (
+            <StaffDashboardOverview
+              assignedGrievances={assignedGrievances}
+              myGrievances={myGrievances}
+              transferredGrievances={transferredGrievances}
+              ratingData={ratingData}
+              staffMap={staffMap}
+              currentUserId={userId}
+              currentDepartment={staffDept}
+              loading={loadingAssigned || loadingMine || loadingTransferred}
+              onSelectGrievance={setSelectedGrievance}
+              onSwitchTab={setActiveTab}
+              onResolve={handleResolveGrievance}
+              onReject={(item) => {
+                setRejectPopup(item);
+                setRejectionReason("");
+              }}
+              onForward={setTransferModalGrievance}
+              onRefresh={() => {
+                fetchAssignedGrievances();
+                fetchMyGrievances();
+                fetchTransferredGrievances();
+                fetchMyRatings();
+              }}
+            />
+          )}
 
           {/* TAB 1: Submit Grievance */}
           {activeTab === "submit" && (
@@ -1119,6 +1224,7 @@ function StaffDashboard() {
                         <th>Reason for Transfer</th>
                         <th>Live Status</th>
                         <th>Forwarded Date</th>
+                        <th>Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1178,6 +1284,21 @@ function StaffDashboard() {
                             <td data-label="Forwarded Date">
                               {myTransfer ? formatDate(myTransfer.transferredAt) : formatDate(g.updatedAt)}
                             </td>
+                            <td data-label="Action" className="action-cell" onClick={(e) => e.stopPropagation()}>
+                              <TransferredActionDropdown
+                                grievance={g}
+                                mode="staff"
+                                currentUserId={userId}
+                                currentDepartment={staffDept}
+                                onViewDetails={setSelectedGrievance}
+                                onResolve={handleResolveGrievance}
+                                onReject={(item) => {
+                                  setRejectPopup(item);
+                                  setRejectionReason("");
+                                }}
+                                onForward={setTransferModalGrievance}
+                              />
+                            </td>
                           </tr>
                         );
                       })}
@@ -1195,7 +1316,7 @@ function StaffDashboard() {
         <GrievanceDetailsModal
           grievance={selectedGrievance}
           staffMap={staffMap}
-          canTransfer={activeTab !== "transferred" && activeTab !== "mine"}
+          canTransfer={activeTab !== "mine"}
           onClose={() => setSelectedGrievance(null)}
           onDelete={activeTab !== "mine" ? handleDeleteGrievance : null}
           onReject={activeTab !== "mine" ? (g) => {
@@ -1203,6 +1324,7 @@ function StaffDashboard() {
             setRejectionReason("");
           } : null}
           onTransferred={() => {
+            fetchAssignedGrievances();
             fetchMyGrievances();
             fetchTransferredGrievances();
             setSelectedGrievance(null);
@@ -1210,94 +1332,34 @@ function StaffDashboard() {
         />
       )}
 
-      {/* --- STAFF REJECTION MODAL --- */}
-      {rejectPopup && (
-        <div style={{
-          position: "fixed", top: 0, left: 0, width: "100%", height: "100%",
-          background: "rgba(15, 23, 42, 0.65)", display: "flex", justifyContent: "center", alignItems: "center", zIndex: 2500,
-          backdropFilter: "blur(4px)"
-        }}>
-          <div style={{
-            background: "white", padding: "26px", borderRadius: "14px", width: "470px", maxWidth: "92%",
-            boxShadow: "0 20px 40px rgba(0,0,0,0.2)", position: "relative", animation: "modalFadeIn 0.2s ease-out"
-          }}>
-            <button
-              onClick={() => { setRejectPopup(null); setRejectionReason(""); }}
-              style={{ position: "absolute", top: "14px", right: "14px", background: "none", border: "none", cursor: "pointer", color: "#64748b" }}
-            >
-              <XIcon />
-            </button>
-            <div style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "14px" }}>
-              <div style={{ background: "#fee2e2", padding: "10px", borderRadius: "10px", color: "#ef4444", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                <AlertCircleIcon width="24" height="24" />
-              </div>
-              <div>
-                <h3 style={{ margin: 0, fontSize: "1.2rem", color: "#0f172a" }}>Reject Grievance</h3>
-                <span style={{ fontSize: "0.8rem", color: "#64748b" }}>
-                  Ticket #{rejectPopup._id?.slice(-8).toUpperCase()} &bull; {rejectPopup.category}
-                </span>
-              </div>
-            </div>
-
-            <div style={{
-              background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px",
-              padding: "10px 14px", marginBottom: "16px", fontSize: "0.82rem", color: "#1e40af", lineHeight: "1.45"
-            }}>
-              <strong style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}><AlertCircleIcon width="14" height="14" style={{ verticalAlign: "middle" }} /> Notice to Department Administrator:</strong> When you reject, your Department Administrator will be automatically notified via email with your explanation (just to inform, not a permission).
-            </div>
-
-            <p style={{ margin: "0 0 8px 0", fontSize: "0.85rem", color: "#334155", fontWeight: "600" }}>
-              Student: <span style={{ fontWeight: "400", color: "#64748b" }}>{rejectPopup.name} {rejectPopup.studentRegId ? `(${rejectPopup.studentRegId})` : ""}</span>
-            </p>
-
-            <div style={{ marginBottom: "18px" }}>
-              <label style={{ display: "block", marginBottom: "6px", fontWeight: "600", fontSize: "0.88rem", color: "#1e293b" }}>
-                Rejection Reason <span style={{ color: "#ef4444" }}>*</span>
-              </label>
-              <textarea
-                value={rejectionReason}
-                onChange={(e) => setRejectionReason(e.target.value)}
-                placeholder="Explain clearly why this grievance is being rejected (e.g. out of university policy, duplicate ticket, invalid details)..."
-                rows={4}
-                style={{
-                  width: "100%", padding: "10px 12px", border: "1.5px solid #cbd5e1", borderRadius: "8px",
-                  fontSize: "0.9rem", resize: "vertical", boxSizing: "border-box", fontFamily: "inherit"
-                }}
-              />
-              <div style={{ display: "flex", justifyContent: "space-between", marginTop: "4px", fontSize: "0.75rem", color: "#94a3b8" }}>
-                <span>Minimum 5 characters required</span>
-                <span>{rejectionReason.length} chars</span>
-              </div>
-            </div>
-
-            <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
-              <button
-                type="button"
-                onClick={() => { setRejectPopup(null); setRejectionReason(""); }}
-                disabled={isSubmittingReject}
-                style={{
-                  padding: "9px 18px", background: "#f1f5f9", color: "#475569", border: "none",
-                  borderRadius: "8px", fontWeight: "600", cursor: "pointer", fontSize: "0.88rem"
-                }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleRejectGrievance}
-                disabled={isSubmittingReject || rejectionReason.trim().length < 5}
-                style={{
-                  padding: "9px 20px", background: "#ef4444", color: "white", border: "none",
-                  borderRadius: "8px", fontWeight: "600", cursor: (isSubmittingReject || rejectionReason.trim().length < 5) ? "not-allowed" : "pointer",
-                  opacity: (isSubmittingReject || rejectionReason.trim().length < 5) ? 0.6 : 1, fontSize: "0.88rem"
-                }}
-              >
-                {isSubmittingReject ? "Rejecting & Notifying..." : "Confirm Rejection"}
-              </button>
-            </div>
-          </div>
-        </div>
+      {transferModalGrievance && (
+        <TransferDepartmentModal
+          grievance={transferModalGrievance}
+          onClose={() => setTransferModalGrievance(null)}
+          onTransferred={(message) => {
+            setMsg(message || "Grievance forwarded to department successfully!");
+            setStatusType("success");
+            fetchAssignedGrievances();
+            fetchMyGrievances();
+            fetchTransferredGrievances();
+            setTransferModalGrievance(null);
+            setTimeout(() => setMsg(""), 4000);
+          }}
+        />
       )}
+
+      {/* --- STAFF REJECTION MODAL --- */}
+      <RejectGrievanceModal
+        grievance={rejectPopup}
+        rejectionReason={rejectionReason}
+        setRejectionReason={setRejectionReason}
+        isSubmitting={isSubmittingReject}
+        onClose={() => {
+          setRejectPopup(null);
+          setRejectionReason("");
+        }}
+        onSubmit={handleRejectGrievance}
+      />
 
       {/*  SUPER SMOOTH INTERACTIONS (Makhan UI) */}
       <style>{`

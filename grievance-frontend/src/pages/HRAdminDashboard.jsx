@@ -337,6 +337,7 @@ function HRAdminDashboard() {
             departmentName="HR"
             staffMap={staffMap}
             onSelectGrievance={setSelectedGrievance}
+            onRefresh={fetchGrievances}
           />
         )}
         {activeTab === "grievances" && (

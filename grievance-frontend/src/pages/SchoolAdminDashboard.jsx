@@ -425,6 +425,10 @@ function SchoolAdminDashboard() {
             departmentName={mySchoolName}
             staffMap={staffMap}
             onSelectGrievance={setSelectedGrievance}
+            onRefresh={() => {
+              fetchMySchoolGrievances();
+              fetchStudentGrievances();
+            }}
           />
         )}
         {activeTab === "grievances" && (
@@ -450,6 +454,10 @@ function SchoolAdminDashboard() {
                 staffMap={staffMap}
                 onSelectGrievance={setSelectedGrievance}
                 embedded={true}
+                onRefresh={() => {
+                  fetchMySchoolGrievances();
+                  fetchStudentGrievances();
+                }}
               />
             ) : (
               <>
