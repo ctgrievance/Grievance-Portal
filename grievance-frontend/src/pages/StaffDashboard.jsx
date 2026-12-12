@@ -1,7 +1,10 @@
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import "../styles/Dashboard.css";
+import ChatPopup from "../components/ChatPopup";
+import ChatNotificationToast from "../components/ChatNotificationToast";
+import useStaffChat from "../hooks/useStaffChat";
 import { ClipboardIcon, PaperclipIcon, TrashIcon, AlertCircleIcon, UserIcon, StarIcon, EditIcon, CheckCircleIcon, ShieldIcon, ZapIcon, RepeatIcon, RefreshIcon, RerouteIcon, BuildingIcon, ClockIcon, LockIcon, HomeIcon, DynamicSpinner, DynamicLoadingState } from "../components/Icons";
 import GrievanceDetailsModal from "../components/GrievanceDetailsModal";
 import TransferDepartmentModal from "../components/TransferDepartmentModal";
@@ -142,6 +145,26 @@ function StaffDashboard() {
   const [loadingAssigned, setLoadingAssigned] = useState(false);
   const [transferredGrievances, setTransferredGrievances] = useState([]);
   const [loadingTransferred, setLoadingTransferred] = useState(false);
+
+  const chatTrackedGrievances = useMemo(() => {
+    const byId = new Map();
+    [...assignedGrievances, ...transferredGrievances].forEach((g) => {
+      if (g?._id && !byId.has(String(g._id))) {
+        byId.set(String(g._id), g);
+      }
+    });
+    return Array.from(byId.values());
+  }, [assignedGrievances, transferredGrievances]);
+
+  const {
+    showChat,
+    currentChatId,
+    unreadMap,
+    chatNotification,
+    setChatNotification,
+    openChat,
+    closeChat,
+  } = useStaffChat({ userId, grievances: chatTrackedGrievances });
 
   const fetchAssignedGrievances = useCallback(async () => {
     if (!userId) return;
@@ -707,6 +730,8 @@ function StaffDashboard() {
                 setRejectionReason("");
               }}
               onForward={setTransferModalGrievance}
+              onChat={(g) => openChat(g._id)}
+              unreadMap={unreadMap}
               onRefresh={() => {
                 fetchAssignedGrievances();
                 fetchMyGrievances();
@@ -1297,6 +1322,8 @@ function StaffDashboard() {
                                   setRejectionReason("");
                                 }}
                                 onForward={setTransferModalGrievance}
+                                onChat={(item) => openChat(item._id)}
+                                hasUnread={Boolean(unreadMap[g._id])}
                               />
                             </td>
                           </tr>
@@ -1323,6 +1350,11 @@ function StaffDashboard() {
             setRejectPopup(g);
             setRejectionReason("");
           } : null}
+          onOpenChat={activeTab !== "mine" ? (g) => {
+            setSelectedGrievance(null);
+            openChat(g._id);
+          } : null}
+          unreadChat={Boolean(unreadMap[selectedGrievance?._id])}
           onTransferred={() => {
             fetchAssignedGrievances();
             fetchMyGrievances();
@@ -1359,6 +1391,23 @@ function StaffDashboard() {
           setRejectionReason("");
         }}
         onSubmit={handleRejectGrievance}
+      />
+
+      {/* Chat Popup (Using Reusable Component) */}
+      <ChatPopup
+        isOpen={showChat}
+        onClose={closeChat}
+        grievanceId={currentChatId}
+        grievanceStatus={chatTrackedGrievances.find((g) => String(g._id) === String(currentChatId))?.status}
+        currentUserId={userId}
+        currentUserRole="staff"
+      />
+
+      {/* Real-Time Chat Notification Toast */}
+      <ChatNotificationToast
+        notification={chatNotification}
+        onOpenChat={openChat}
+        onClose={() => setChatNotification(null)}
       />
 
       {/*  SUPER SMOOTH INTERACTIONS (Makhan UI) */}

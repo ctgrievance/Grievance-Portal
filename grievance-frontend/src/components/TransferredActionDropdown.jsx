@@ -16,7 +16,9 @@ export default function TransferredActionDropdown({
   onViewDetails,
   onResolve,
   onReject,
-  onForward
+  onForward,
+  onChat,
+  hasUnread = false
 }) {
   if (!grievance) return null;
 
@@ -35,7 +37,7 @@ export default function TransferredActionDropdown({
   });
 
   return (
-    <ActionDropdown>
+    <ActionDropdown hasUnread={Boolean(isHeldByCurrentOwner && onChat && hasUnread)}>
       <button
         type="button"
         className="action-btn view-btn"
@@ -106,6 +108,26 @@ export default function TransferredActionDropdown({
           }}
         >
           Forward
+        </button>
+      )}
+
+      {isHeldByCurrentOwner && onChat && (
+        <button
+          type="button"
+          className="action-btn chat-btn"
+          aria-label="Chat"
+          style={{
+            background: "#3b82f6",
+            color: "#ffffff",
+            position: "relative"
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onChat(grievance);
+          }}
+        >
+          Chat
+          {hasUnread && <span className="notification-dot" role="status" aria-label="Unread messages"></span>}
         </button>
       )}
 

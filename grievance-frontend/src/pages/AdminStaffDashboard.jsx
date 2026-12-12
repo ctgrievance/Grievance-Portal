@@ -1,13 +1,12 @@
 import ActionDropdown from "../components/ActionDropdown";
 import DepartmentFilterBar from "../components/DepartmentFilterBar";
-import React, { useEffect, useState, useRef, useCallback } from "react";
+import React, { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import "../styles/Dashboard.css";
 // IMPORT CHAT COMPONENT
 import ChatPopup from "../components/ChatPopup";
 import ChatNotificationToast from "../components/ChatNotificationToast";
-import { connectSocketUser } from "../services/socket";
-import { playNotificationSound } from "../utils/soundAlert";
+import useStaffChat from "../hooks/useStaffChat";
 import ExportPreviewModal from "../components/ExportPreviewModal";
 import GrievanceDetailsModal from "../components/GrievanceDetailsModal";
 import TransferDepartmentModal from "../components/TransferDepartmentModal";
@@ -183,13 +182,7 @@ function AdminStaffDashboard() {
   const [msg, setMsg] = useState("");
   const [statusType, setStatusType] = useState("");
 
-  // --- CHAT STATE ---
-  const [showChat, setShowChat] = useState(false);
-  const [currentChatId, setCurrentChatId] = useState(null);
-
-  // --- NOTIFICATION STATE ---
-  const [unreadMap, setUnreadMap] = useState({});
-  const [chatNotification, setChatNotification] = useState(null);
+  // --- TOAST STATE ---
   const [toast, setToast] = useState({ show: false, message: "" });
 
   //  State for "See More" Details Popup
@@ -439,85 +432,26 @@ function AdminStaffDashboard() {
     return () => { canceled = true; if (timerId) clearTimeout(timerId); };
   }, [staffId, selectedGrievance]);
 
-  // --- 4. REAL-TIME SOCKET CHAT & NOTIFICATIONS ---
-  useEffect(() => {
-    if (!staffId) return;
-
-    const socket = connectSocketUser(staffId);
-
-    const handleChatNotification = (notif) => {
-      if (!notif) return;
-
-      const isForMyGrievance = grievances.some(g => String(g._id) === String(notif.grievanceId)) ||
-        (notif.assignedTo && notif.assignedTo.toUpperCase() === staffId.toUpperCase());
-
-      const isFromOther = notif.senderId !== staffId;
-
-      if (isForMyGrievance && isFromOther) {
-        if (!showChat || currentChatId !== notif.grievanceId) {
-          setUnreadMap((prev) => ({ ...prev, [notif.grievanceId]: true }));
-          setChatNotification(notif);
-          playNotificationSound();
-        }
+  const chatTrackedGrievances = useMemo(() => {
+    const byId = new Map();
+    [...grievances, ...transferredGrievances].forEach((g) => {
+      if (g?._id && !byId.has(String(g._id))) {
+        byId.set(String(g._id), g);
       }
-    };
+    });
+    return Array.from(byId.values());
+  }, [grievances, transferredGrievances]);
 
-    socket.on("chat_notification", handleChatNotification);
-    socket.on("global_chat_notification", handleChatNotification);
-
-    return () => {
-      socket.off("chat_notification", handleChatNotification);
-      socket.off("global_chat_notification", handleChatNotification);
-    };
-  }, [staffId, grievances, showChat, currentChatId]);
-
-  // Initial check for unread messages on load
-  useEffect(() => {
-    if (!staffId || grievances.length === 0) return;
-
-    let isMounted = true;
-    const checkInitialUnread = async () => {
-      const initialMap = {};
-      await Promise.all(grievances.map(async (g) => {
-        try {
-          const res = await fetch(`${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/chat/${g._id}`);
-          if (res.ok) {
-            const msgs = await res.json();
-            if (msgs.length > 0) {
-              const lastMsg = msgs[msgs.length - 1];
-              const isStudentSender = (lastMsg.senderRole !== "staff" && lastMsg.senderId !== staffId);
-              if (isStudentSender) {
-                initialMap[g._id] = true;
-              }
-            }
-          }
-        } catch (err) {
-          // ignore
-        }
-      }));
-
-      if (isMounted) {
-        setUnreadMap(prev => ({ ...prev, ...initialMap }));
-      }
-    };
-
-    checkInitialUnread();
-    return () => { isMounted = false; };
-  }, [grievances.length, staffId]);
-
-  // --- CHAT FUNCTIONS ---
-  const openChat = (grievanceId) => {
-    setCurrentChatId(grievanceId);
-    setShowChat(true);
-    // Remove red dot immediately
-    setUnreadMap(prev => ({ ...prev, [grievanceId]: false }));
-    setChatNotification(prev => (prev && prev.grievanceId === grievanceId ? null : prev));
-  };
-
-  const closeChat = () => {
-    setShowChat(false);
-    setCurrentChatId(null);
-  };
+  // --- REAL-TIME SOCKET CHAT & UNREAD TRACKING ---
+  const {
+    showChat,
+    currentChatId,
+    unreadMap,
+    chatNotification,
+    setChatNotification,
+    openChat,
+    closeChat,
+  } = useStaffChat({ userId: staffId, grievances: chatTrackedGrievances });
 
   const updateStatus = async (id, newStatus) => {
     setMsg("Updating status...");
@@ -1119,6 +1053,8 @@ function AdminStaffDashboard() {
                   setRejectionReason("");
                 }}
                 onForward={setTransferModalGrievance}
+                onChat={(g) => openChat(g._id)}
+                unreadMap={unreadMap}
                 onRefresh={() => {
                   fetchAssignedGrievances();
                   fetchMySubmissions();
@@ -1294,7 +1230,7 @@ function AdminStaffDashboard() {
                                   </button>
                                   <button
                                     className="action-btn chat-btn"
-                                    onClick={(e) => { e.stopPropagation(); setCurrentChatId(g._id); setShowChat(true); }}
+                                    onClick={(e) => { e.stopPropagation(); openChat(g._id); }}
                                     style={{ background: "#3b82f6", color: "white", position: "relative" }}
                                   >
                                     Chat
@@ -1397,8 +1333,7 @@ function AdminStaffDashboard() {
                                   className="staff-mcard-btn chat"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    setCurrentChatId(g._id);
-                                    setShowChat(true);
+                                    openChat(g._id);
                                   }}
                                   title="Open Chat"
                                 >
@@ -2208,6 +2143,8 @@ function AdminStaffDashboard() {
                                       setRejectionReason("");
                                     }}
                                     onForward={setTransferModalGrievance}
+                                    onChat={(item) => openChat(item._id)}
+                                    hasUnread={Boolean(unreadMap[g._id])}
                                   />
                                 </td>
                               </tr>
@@ -2315,11 +2252,24 @@ function AdminStaffDashboard() {
                                           >
                                             Forward
                                           </button>
+                                          <div className="chat-btn-wrapper">
+                                            <button
+                                              type="button"
+                                              className="staff-mcard-btn chat"
+                                              onClick={() => openChat(g._id)}
+                                              title="Open Chat"
+                                            >
+                                              <MessageCircleIcon width="13" height="13" />
+                                              <span>Chat</span>
+                                            </button>
+                                            {unreadMap[g._id] && <span className="notification-dot"></span>}
+                                          </div>
                                         </>
                                       )}
                                       <button
                                         type="button"
-                                        className="staff-mcard-btn chat"
+                                        className="staff-mcard-btn"
+                                        style={{ background: "#f1f5f9", color: "#334155", border: "1px solid #cbd5e1" }}
                                         onClick={() => setSelectedGrievance(g)}
                                       >
                                         View
@@ -2365,6 +2315,11 @@ function AdminStaffDashboard() {
                   setRejectPopup(g);
                   setRejectionReason("");
                 } : null}
+                onOpenChat={activeTab !== "mine" ? (g) => {
+                  setSelectedGrievance(null);
+                  openChat(g._id);
+                } : null}
+                unreadChat={Boolean(unreadMap[selectedGrievance?._id])}
                 onTransferred={(message) => {
                   setMsg(message);
                   setStatusType("success");
@@ -2405,7 +2360,7 @@ function AdminStaffDashboard() {
         isOpen={showChat}
         onClose={closeChat}
         grievanceId={currentChatId}
-        grievanceStatus={grievances.find((g) => String(g._id) === String(currentChatId))?.status}
+        grievanceStatus={chatTrackedGrievances.find((g) => String(g._id) === String(currentChatId))?.status}
         currentUserId={staffId}
         currentUserRole="staff"
       />

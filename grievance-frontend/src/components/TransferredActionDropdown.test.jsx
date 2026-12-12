@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import TransferredActionDropdown from "./TransferredActionDropdown";
 import RejectGrievanceModal from "./RejectGrievanceModal";
 import { getTransferredActionPermissions } from "../utils/grievanceClassification";
@@ -140,7 +140,7 @@ describe("getTransferredActionPermissions", () => {
 });
 
 describe("TransferredActionDropdown", () => {
-  test("renders Actions ▼ button and triggers View, Resolve, Reject, Forward when held by current staff", () => {
+  test("renders Actions ▼ button and triggers View, Resolve, Reject, Forward, Chat when held by current staff", () => {
     const grievance = {
       _id: "g10",
       status: "Assigned",
@@ -151,6 +151,7 @@ describe("TransferredActionDropdown", () => {
     const onResolve = jest.fn();
     const onReject = jest.fn();
     const onForward = jest.fn();
+    const onChat = jest.fn();
 
     render(
       <TransferredActionDropdown
@@ -162,10 +163,13 @@ describe("TransferredActionDropdown", () => {
         onResolve={onResolve}
         onReject={onReject}
         onForward={onForward}
+        onChat={onChat}
+        hasUnread={true}
       />
     );
 
     const toggle = screen.getByRole("button", { name: /Actions ▼/i });
+    expect(within(toggle).getByRole("status", { name: "Unread messages" })).toBeInTheDocument();
     fireEvent.click(toggle);
 
     fireEvent.click(screen.getByRole("button", { name: "View Details" }));
@@ -182,6 +186,12 @@ describe("TransferredActionDropdown", () => {
     fireEvent.click(toggle);
     fireEvent.click(screen.getByRole("button", { name: "Forward" }));
     expect(onForward).toHaveBeenCalledWith(grievance);
+
+    fireEvent.click(toggle);
+    const chatBtn = screen.getByRole("button", { name: /Chat/i });
+    expect(within(chatBtn).getByRole("status", { name: "Unread messages" })).toBeInTheDocument();
+    fireEvent.click(chatBtn);
+    expect(onChat).toHaveBeenCalledWith(grievance);
   });
 
   test("shows View Journey and Held-by lock notice when held by another department", () => {

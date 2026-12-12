@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import ReactDOM from "react-dom";
 
-export default function ActionDropdown({ children }) {
+export default function ActionDropdown({ children, hasUnread = false }) {
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef(null);
   const menuRef = useRef(null);
@@ -70,12 +70,14 @@ export default function ActionDropdown({ children }) {
     <div className="action-dropdown-container" ref={dropdownRef} onClick={(e) => e.stopPropagation()}>
       <button 
         className="action-dropdown-toggle" 
+        style={{ position: "relative" }}
         onClick={(e) => {
           e.stopPropagation();
           setIsOpen(!isOpen);
         }}
       >
         Actions ▼
+        {hasUnread && <span className="notification-dot" role="status" aria-label="Unread messages"></span>}
       </button>
       {isOpen && ReactDOM.createPortal(menu, document.body)}
     </div>

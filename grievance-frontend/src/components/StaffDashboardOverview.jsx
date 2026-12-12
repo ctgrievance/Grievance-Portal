@@ -10,6 +10,7 @@ import {
   EditIcon,
   RefreshIcon,
   InboxIcon,
+  MessageCircleIcon,
   DynamicLoadingState
 } from "./Icons";
 import { UserRoleBadge } from "../utils/userRoleHelper";
@@ -65,6 +66,8 @@ export default function StaffDashboardOverview({
   onResolve,
   onReject,
   onForward,
+  onChat,
+  unreadMap = {},
   onRefresh
 }) {
   const [showAllAssigned, setShowAllAssigned] = useState(false);
@@ -558,6 +561,8 @@ export default function StaffDashboardOverview({
                             onResolve={onResolve}
                             onReject={onReject}
                             onForward={onForward}
+                            onChat={onChat}
+                            hasUnread={Boolean(unreadMap[g._id])}
                           />
                         </td>
                       </tr>
@@ -649,9 +654,24 @@ export default function StaffDashboardOverview({
                                   Forward
                                 </button>
                               )}
+                              {perms.isHeldByCurrentOwner && onChat && (
+                                <div className="chat-btn-wrapper">
+                                  <button
+                                    type="button"
+                                    className="staff-mcard-btn chat"
+                                    onClick={() => onChat(g)}
+                                    title="Open Chat"
+                                  >
+                                    <MessageCircleIcon width="13" height="13" />
+                                    <span>Chat</span>
+                                  </button>
+                                  {unreadMap[g._id] && <span className="notification-dot"></span>}
+                                </div>
+                              )}
                               <button
                                 type="button"
-                                className="staff-mcard-btn chat"
+                                className="staff-mcard-btn"
+                                style={{ background: "#f1f5f9", color: "#334155", border: "1px solid #cbd5e1" }}
                                 onClick={() => onSelectGrievance && onSelectGrievance(g)}
                               >
                                 View

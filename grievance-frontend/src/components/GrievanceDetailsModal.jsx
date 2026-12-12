@@ -16,7 +16,8 @@ import {
   AlertCircleIcon,
   FileIcon,
   ChevronDownIcon,
-  ArrowRightLeftIcon
+  ArrowRightLeftIcon,
+  MessageCircleIcon
 } from "./Icons";
 import { UserRoleBadge, getSubmitterRole } from "../utils/userRoleHelper";
 
@@ -117,6 +118,8 @@ const GrievanceDetailsModal = ({
   onReject,
   canTransfer = true,
   onAssign,
+  onOpenChat,
+  unreadChat = false,
 }) => {
   const [copied, setCopied] = useState(false);
   const [showTransferModal, setShowTransferModal] = useState(false);
@@ -1655,6 +1658,36 @@ const GrievanceDetailsModal = ({
                 onMouseOut={(e) => (e.currentTarget.style.backgroundColor = "#fef2f2")}
               >
                 <XIcon width="16" height="16" style={{ verticalAlign: "middle", marginRight: "6px" }} /> Reject Grievance
+              </button>
+            )}
+
+            {onOpenChat && !isSubmitter && (isCurrentAssignee || (isSameDept && isDeptAdmin)) && (
+              <button
+                type="button"
+                className="g-details-btn"
+                onClick={() => onOpenChat(grievance)}
+                style={{
+                  padding: "9px 16px",
+                  backgroundColor: "#2563eb",
+                  border: "1.5px solid #1d4ed8",
+                  borderRadius: "8px",
+                  cursor: "pointer",
+                  fontWeight: "700",
+                  color: "#ffffff",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  fontSize: "0.85rem",
+                  position: "relative",
+                  transition: "all 0.2s",
+                  boxShadow: "0 1px 3px rgba(37, 99, 235, 0.2)"
+                }}
+                onMouseOver={(e) => (e.currentTarget.style.backgroundColor = "#1d4ed8")}
+                onMouseOut={(e) => (e.currentTarget.style.backgroundColor = "#2563eb")}
+              >
+                <MessageCircleIcon width="16" height="16" />
+                <span>Chat with Submitter</span>
+                {unreadChat && <span className="notification-dot"></span>}
               </button>
             )}
           </div>

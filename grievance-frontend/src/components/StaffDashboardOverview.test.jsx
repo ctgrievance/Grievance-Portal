@@ -54,6 +54,7 @@ describe("StaffDashboardOverview", () => {
     const onSelectGrievance = jest.fn();
     const onSwitchTab = jest.fn();
     const onResolve = jest.fn();
+    const onChat = jest.fn();
 
     render(
       <StaffDashboardOverview
@@ -72,6 +73,8 @@ describe("StaffDashboardOverview", () => {
         onResolve={onResolve}
         onReject={jest.fn()}
         onForward={jest.fn()}
+        onChat={onChat}
+        unreadMap={{ g1: true }}
       />
     );
 
@@ -96,6 +99,15 @@ describe("StaffDashboardOverview", () => {
     expect(dropdownResolveBtn).toBeTruthy();
     fireEvent.click(dropdownResolveBtn);
     expect(onResolve).toHaveBeenCalledWith(sampleAssigned[0]);
+
+    // Clicking Actions ▼ also exposes Chat and triggers onChat
+    fireEvent.click(actionToggles[0]);
+    const dropdownChatBtn = screen
+      .getAllByRole("button", { name: "Chat" })
+      .find((btn) => btn.classList.contains("action-dropdown-item"));
+    expect(dropdownChatBtn).toBeTruthy();
+    fireEvent.click(dropdownChatBtn);
+    expect(onChat).toHaveBeenCalledWith(sampleAssigned[0]);
   });
 
   test("hides Pool Accept Queue card when showPoolCard is false (general StaffDashboard)", () => {
