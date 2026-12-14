@@ -24,7 +24,7 @@ if errorlevel 1 (
 )
 
 echo [3/4] Spawning permanent detached Nginx background process...
-powershell -NoProfile -Command "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine = 'C:\nginx\nginx-1.27.4\nginx.exe'; CurrentDirectory = 'C:\nginx\nginx-1.27.4'}" >nul 2>&1
+powershell -NoProfile -Command "Start-Process -FilePath 'C:\nginx\nginx-1.27.4\nginx.exe' -WorkingDirectory 'C:\nginx\nginx-1.27.4' -WindowStyle Hidden" >nul 2>&1
 ping 127.0.0.1 -n 3 >nul
 
 echo [4/4] Verifying all portal services...
@@ -46,19 +46,19 @@ if errorlevel 1 (
     echo  [AUTO] Backend Server not responding on Port 5000. Restarting...
     powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 5000 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }" >nul 2>&1
     ping 127.0.0.1 -n 2 >nul
-    powershell -NoProfile -Command "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine = 'cmd.exe /c start-backend.bat'; CurrentDirectory = 'C:\Users\admin\Desktop\Grievance-Portal\grievance-backend'}" >nul 2>&1
+    powershell -NoProfile -Command "Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','start-backend.bat' -WorkingDirectory 'C:\Users\admin\Desktop\Grievance-Portal\grievance-backend' -WindowStyle Hidden" >nul 2>&1
     ping 127.0.0.1 -n 4 >nul
     echo  [OK]   Backend Server    : STARTED on Port 5000
 ) else (
     echo  [OK]   Backend Server    : HEALTHY and RUNNING on Port 5000
 )
 
-netstat -ano | findstr "LISTENING" | findstr "3000" >nul
+netstat -ano | findstr "LISTENING" | findstr ":3000 " >nul
 if errorlevel 1 (
     echo  [AUTO] Frontend App not detected. Starting on Port 3000...
     powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 3000 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }" >nul 2>&1
     ping 127.0.0.1 -n 2 >nul
-    powershell -NoProfile -Command "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine = 'cmd.exe /c start-frontend.bat'; CurrentDirectory = 'C:\Users\admin\Desktop\Grievance-Portal\grievance-frontend'}" >nul 2>&1
+    powershell -NoProfile -Command "Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','start-frontend.bat' -WorkingDirectory 'C:\Users\admin\Desktop\Grievance-Portal\grievance-frontend' -WindowStyle Hidden" >nul 2>&1
     ping 127.0.0.1 -n 6 >nul
     echo  [OK]   Frontend App      : STARTED on Port 3000
 ) else (

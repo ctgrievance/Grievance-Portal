@@ -6,6 +6,10 @@ on:
       - main
   workflow_dispatch:
 
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Deploy to CTU Production Server
@@ -15,57 +19,89 @@ jobs:
       - name: Deploy Latest Code to Production Portal
         shell: powershell
         run: |
-          Write-Host "=========================================="
-          Write-Host " Starting Production Deployment on CTU Server"
-          Write-Host "=========================================="
+          $ErrorActionPreference = "Stop"
+          $lockFile = "$env:TEMP\grievance-deploy.lock"
+          "deploying $(Get-Date -Format o)" | Set-Content -Path $lockFile -Force
 
-          $repoDir = "C:\Users\admin\Desktop\Grievance-Portal"
-          Set-Location $repoDir
+          try {
+              Write-Host "=========================================="
+              Write-Host " Starting Production Deployment on CTU Server"
+              Write-Host "=========================================="
 
-          Write-Host "--> [1/5] Syncing latest commits from origin/main..."
-          git fetch origin main
-          git reset --hard origin/main
-          git clean -fd
+              $repoDir = "C:\Users\admin\Desktop\Grievance-Portal"
+              Set-Location $repoDir
 
-          Write-Host "--> [2/5] Updating Backend dependencies..."
-          Set-Location "$repoDir\grievance-backend"
-          if (Test-Path "package.json") {
-              npm install --no-audit --prefer-offline
+              Write-Host "--> [1/5] Syncing latest commits from origin/main..."
+              $fetchOk = $false
+              for ($attempt = 1; $attempt -le 3; $attempt++) {
+                  git fetch origin main
+                  if ($LASTEXITCODE -eq 0) {
+                      $fetchOk = $true
+                      break
+                  }
+                  Write-Warning "git fetch attempt $attempt failed (exit $LASTEXITCODE); retrying in 5s..."
+                  Start-Sleep -Seconds 5
+              }
+              if (-not $fetchOk) { throw "git fetch origin main failed after 3 attempts" }
+
+              git reset --hard origin/main
+              if ($LASTEXITCODE -ne 0) { throw "git reset --hard origin/main failed with exit code $LASTEXITCODE" }
+              git clean -fd
+              if ($LASTEXITCODE -ne 0) { throw "git clean -fd failed with exit code $LASTEXITCODE" }
+
+              Write-Host "--> [2/5] Stopping Backend and Frontend before updating dependencies..."
+              Get-NetTCPConnection -LocalPort 5000 -ErrorAction SilentlyContinue |
+                  Select-Object -ExpandProperty OwningProcess -Unique |
+                  ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+
+              Get-NetTCPConnection -LocalPort 3000 -ErrorAction SilentlyContinue |
+                  Select-Object -ExpandProperty OwningProcess -Unique |
+                  ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+
+              Start-Sleep -Seconds 3
+
+              Write-Host "--> [3/5] Updating Backend dependencies..."
+              Set-Location "$repoDir\grievance-backend"
+              if (Test-Path "package.json") {
+                  npm install --no-audit --prefer-offline
+                  if ($LASTEXITCODE -ne 0) { throw "Backend npm install failed with exit code $LASTEXITCODE" }
+              }
+
+              Write-Host "--> [4/5] Updating Frontend dependencies..."
+              Set-Location "$repoDir\grievance-frontend"
+              if (Test-Path "package.json") {
+                  npm install --no-audit --prefer-offline
+                  if ($LASTEXITCODE -ne 0) { throw "Frontend npm install failed with exit code $LASTEXITCODE" }
+              }
+
+              Write-Host "--> [5/5] Launching updated services..."
+              Start-Process -FilePath "cmd.exe" `
+                  -ArgumentList "/c", "start-backend.bat" `
+                  -WorkingDirectory "$repoDir\grievance-backend" `
+                  -WindowStyle Hidden
+
+              Start-Process -FilePath "cmd.exe" `
+                  -ArgumentList "/c", "start-frontend.bat" `
+                  -WorkingDirectory "$repoDir\grievance-frontend" `
+                  -WindowStyle Hidden
+
+              $deadline = (Get-Date).AddSeconds(30)
+              $backendUp = $false
+              $frontendUp = $false
+              while ((Get-Date) -lt $deadline) {
+                  $backendUp = [bool](Get-NetTCPConnection -LocalPort 5000 -State Listen -ErrorAction SilentlyContinue)
+                  $frontendUp = [bool](Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)
+                  if ($backendUp -and $frontendUp) { break }
+                  Start-Sleep -Seconds 2
+              }
+
+              if (-not $backendUp) { Write-Warning "Backend port 5000 not yet listening after 30s (Watchdog will verify)." }
+              if (-not $frontendUp) { Write-Warning "Frontend port 3000 not yet listening after 30s (dev server may still be compiling)." }
+
+              Write-Host "=========================================="
+              Write-Host " Deployment Complete & Services Active!"
+              Write-Host "=========================================="
           }
-
-          Write-Host "--> [3/5] Updating Frontend dependencies..."
-          Set-Location "$repoDir\grievance-frontend"
-          if (Test-Path "package.json") {
-              npm install --no-audit --prefer-offline
+          finally {
+              Remove-Item -Path $lockFile -Force -ErrorAction SilentlyContinue
           }
-
-          Write-Host "--> [4/5] Recycling Backend and Frontend processes..."
-          # Terminate backend process on port 5000
-          Get-NetTCPConnection -LocalPort 5000 -ErrorAction SilentlyContinue |
-              Select-Object -ExpandProperty OwningProcess -Unique |
-              ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
-
-          # Terminate frontend process on port 3000
-          Get-NetTCPConnection -LocalPort 3000 -ErrorAction SilentlyContinue |
-              Select-Object -ExpandProperty OwningProcess -Unique |
-              ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
-
-          Start-Sleep -Seconds 3
-
-          # Launch fresh instances in background via CIM
-          Write-Host "--> [5/5] Launching updated services..."
-          Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-              CommandLine = 'cmd.exe /c start-backend.bat'
-              CurrentDirectory = "$repoDir\grievance-backend"
-          } | Out-Null
-
-          Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-              CommandLine = 'cmd.exe /c start-frontend.bat'
-              CurrentDirectory = "$repoDir\grievance-frontend"
-          } | Out-Null
-
-          Start-Sleep -Seconds 6
-
-          Write-Host "=========================================="
-          Write-Host " Deployment Complete & Services Active!"
-          Write-Host "=========================================="
