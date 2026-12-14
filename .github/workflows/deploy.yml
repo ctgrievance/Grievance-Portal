@@ -75,15 +75,23 @@ jobs:
               }
 
               Write-Host "--> [5/5] Launching updated services..."
-              Start-Process -FilePath "cmd.exe" `
-                  -ArgumentList "/c", "start-backend.bat" `
-                  -WorkingDirectory "$repoDir\grievance-backend" `
-                  -WindowStyle Hidden
+              # Detach child services from GitHub Runner orphan-process cleanup
+              $savedTrackingId = $env:RUNNER_TRACKING_ID
+              Remove-Item Env:RUNNER_TRACKING_ID -ErrorAction SilentlyContinue
+              try {
+                  Start-Process -FilePath "cmd.exe" `
+                      -ArgumentList "/c", "start-backend.bat" `
+                      -WorkingDirectory "$repoDir\grievance-backend" `
+                      -WindowStyle Hidden
 
-              Start-Process -FilePath "cmd.exe" `
-                  -ArgumentList "/c", "start-frontend.bat" `
-                  -WorkingDirectory "$repoDir\grievance-frontend" `
-                  -WindowStyle Hidden
+                  Start-Process -FilePath "cmd.exe" `
+                      -ArgumentList "/c", "start-frontend.bat" `
+                      -WorkingDirectory "$repoDir\grievance-frontend" `
+                      -WindowStyle Hidden
+              }
+              finally {
+                  if ($savedTrackingId) { $env:RUNNER_TRACKING_ID = $savedTrackingId }
+              }
 
               $deadline = (Get-Date).AddSeconds(30)
               $backendUp = $false
