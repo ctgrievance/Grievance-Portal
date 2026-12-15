@@ -15,6 +15,7 @@ import {
   DynamicSpinner,
   DynamicLoadingState
 } from "./Icons";
+import { getDeptAdminAccessMode } from "../utils/departmentAdminAccess";
 
 const DEFAULT_DEPARTMENTS = [
   "Accounts",
@@ -60,6 +61,7 @@ function StaffRoleManager() {
   const [selectedReviewsStaff, setSelectedReviewsStaff] = useState(null);
   const [processingId, setProcessingId] = useState(null);
   const [selectedDeptToAssign, setSelectedDeptToAssign] = useState("");
+  const [selectedHeadAccessMode, setSelectedHeadAccessMode] = useState("resolve");
   const [selectedTeamDeptToAssign, setSelectedTeamDeptToAssign] = useState("");
 
   // Direct Super Admin Creation State (Root 10001 only)
@@ -162,7 +164,7 @@ function StaffRoleManager() {
   }, [fetchStaffList]);
 
   // Handle Role Promote or Demote
-  const handleRoleChange = async (targetStaffId, action, department) => {
+  const handleRoleChange = async (targetStaffId, action, department, accessMode = "resolve") => {
     if ((action === "promote" || action === "assign_team") && !department) {
       alert("Please select a department first.");
       return;
@@ -170,8 +172,11 @@ function StaffRoleManager() {
 
     if (action === "promote") {
       if (isMasterAdmin) {
+        const modeText = accessMode === "view_only"
+          ? "View Only (can view grievances & export, cannot resolve/assign)"
+          : "Can Resolve (full grievance resolution & management)";
         const confirmed = window.confirm(
-          `Appoint as Department Head for "${department}"?\n\nNote: If another admin currently exists for this department, they will be reassigned as General Staff.`
+          `Appoint ${selectedStaffForManage?.fullName || "this staff member"} as Department Head for "${department}"?\n\nAccess Level: ${modeText}\nNote: Multiple Department Heads can manage the same department simultaneously.`
         );
         if (!confirmed) return;
       } else {
@@ -204,7 +209,8 @@ function StaffRoleManager() {
             requesterId: requesterId || localStorage.getItem("grievance_id"),
             targetStaffId,
             action,
-            department
+            department,
+            ...(action === "promote" && isMasterAdmin ? { accessMode } : {})
           })
         }
       );
@@ -223,9 +229,59 @@ function StaffRoleManager() {
           }
         }
         setSelectedDeptToAssign("");
+        setSelectedHeadAccessMode("resolve");
         setSelectedTeamDeptToAssign("");
       } else {
         setMsg(data.message || "Failed to update role.");
+        setMsgType("error");
+      }
+    } catch (err) {
+      setMsg("Network connection error. Please try again.");
+      setMsgType("error");
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  // Toggle Grievance Access Mode ("resolve" vs "view_only") for a Dept Head in a specific department
+  const handleSetHeadAccessMode = async (targetStaffId, department, accessMode) => {
+    if (!isMasterAdmin || !targetStaffId || !department) return;
+    setProcessingId(targetStaffId);
+    setMsg("Updating department head access mode...");
+    setMsgType("info");
+
+    try {
+      const res = await fetch(
+        `${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/admin-staff/role`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${localStorage.getItem("grievance_token")}`
+          },
+          body: JSON.stringify({
+            requesterId: requesterId || localStorage.getItem("grievance_id"),
+            targetStaffId,
+            action: "set_dept_access",
+            department,
+            accessMode
+          })
+        }
+      );
+
+      const data = await res.json();
+      if (res.ok) {
+        setMsg(data.message || "Access mode updated.");
+        setMsgType("success");
+        const updatedList = await fetchStaffList();
+        if (updatedList && selectedStaffForManage?.id === targetStaffId) {
+          const fresh = updatedList.find((s) => s.id === targetStaffId);
+          if (fresh) {
+            setSelectedStaffForManage(fresh);
+          }
+        }
+      } else {
+        setMsg(data.message || "Failed to update access mode.");
         setMsgType("error");
       }
     } catch (err) {
@@ -439,6 +495,7 @@ function StaffRoleManager() {
   // Open Manage Role Modal and initialize draft & department ceiling permissions
   const openManageModal = (staff) => {
     setSelectedStaffForManage(staff);
+    setSelectedHeadAccessMode("resolve");
     setSelectedDeptToAssign(
       !staff.isDeptAdmin && staff.adminDepartment ? staff.adminDepartment : ""
     );
@@ -907,11 +964,31 @@ function StaffRoleManager() {
                             </span>
                           ) : isStaffAdmin ? (
                             staffDepts.length > 0 ? (
-                              staffDepts.map((dept) => (
-                                <span key={dept} className="staff-role-pill head">
-                                  <ShieldIcon width="12" height="12" /> Head: {dept}
-                                </span>
-                              ))
+                              staffDepts.map((dept) => {
+                                const mode = getDeptAdminAccessMode(staff, dept);
+                                return (
+                                  <span key={dept} className="staff-role-pill head">
+                                    <ShieldIcon width="12" height="12" /> Head: {dept}
+                                    {mode === "view_only" && (
+                                      <span
+                                        style={{
+                                          marginLeft: "4px",
+                                          fontSize: "0.66rem",
+                                          background: "#fef3c7",
+                                          color: "#92400e",
+                                          border: "1px solid #fde68a",
+                                          padding: "0 5px",
+                                          borderRadius: "4px",
+                                          fontWeight: "700"
+                                        }}
+                                        title="View-Only grievance access in this department"
+                                      >
+                                        View Only
+                                      </span>
+                                    )}
+                                  </span>
+                                );
+                              })
                             ) : (
                               <span className="staff-role-pill head">
                                 <ShieldIcon width="12" height="12" /> Department Admin
@@ -998,11 +1075,30 @@ function StaffRoleManager() {
                       </span>
                     ) : isStaffAdmin ? (
                       staffDepts.length > 0 ? (
-                        staffDepts.map((dept) => (
-                          <span key={dept} className="staff-role-pill head">
-                            <ShieldIcon width="12" height="12" /> Head: {dept}
-                          </span>
-                        ))
+                        staffDepts.map((dept) => {
+                          const mode = getDeptAdminAccessMode(staff, dept);
+                          return (
+                            <span key={dept} className="staff-role-pill head">
+                              <ShieldIcon width="12" height="12" /> Head: {dept}
+                              {mode === "view_only" && (
+                                <span
+                                  style={{
+                                    marginLeft: "4px",
+                                    fontSize: "0.66rem",
+                                    background: "#fef3c7",
+                                    color: "#92400e",
+                                    border: "1px solid #fde68a",
+                                    padding: "0 5px",
+                                    borderRadius: "4px",
+                                    fontWeight: "700"
+                                  }}
+                                >
+                                  View Only
+                                </span>
+                              )}
+                            </span>
+                          );
+                        })
                       ) : (
                         <span className="staff-role-pill head">
                           <ShieldIcon width="12" height="12" /> Department Admin
@@ -1123,32 +1219,84 @@ function StaffRoleManager() {
 
                   {selectedStaffForManage.isDeptAdmin ? (
                     <div className="staff-role-list-simple">
-                      {getStaffDepartments(selectedStaffForManage).map((dept) => (
-                        <div key={dept} className="staff-role-row-simple">
-                          <div className="staff-role-row-title">
-                            <ShieldIcon width="14" height="14" style={{ color: "#059669" }} />
-                            <span>Head of <strong>{dept}</strong></span>
-                          </div>
+                      {getStaffDepartments(selectedStaffForManage).map((dept) => {
+                        const currentAccessMode = getDeptAdminAccessMode(selectedStaffForManage, dept);
+                        const isViewOnly = currentAccessMode === "view_only";
+                        return (
+                          <div
+                            key={dept}
+                            className="staff-role-row-simple"
+                            style={{ flexWrap: "wrap", gap: "8px" }}
+                          >
+                            <div className="staff-role-row-title">
+                              <ShieldIcon width="14" height="14" style={{ color: "#059669" }} />
+                              <span>Head of <strong>{dept}</strong></span>
+                              {!isMasterAdmin && (
+                                <span
+                                  style={{
+                                    fontSize: "0.7rem",
+                                    padding: "1px 6px",
+                                    borderRadius: "4px",
+                                    fontWeight: "700",
+                                    background: isViewOnly ? "#fef3c7" : "#dcfce7",
+                                    color: isViewOnly ? "#92400e" : "#166534",
+                                    border: `1px solid ${isViewOnly ? "#fde68a" : "#bbf7d0"}`
+                                  }}
+                                >
+                                  {isViewOnly ? "View Only" : "Can Resolve"}
+                                </span>
+                              )}
+                            </div>
 
-                          {isMasterAdmin && (
-                            <button
-                              className="staff-btn-remove-simple"
-                              disabled={processingId === selectedStaffForManage.id}
-                              onClick={() => {
-                                if (
-                                  window.confirm(
-                                    `Remove Head of "${dept}" role from ${selectedStaffForManage.fullName}?`
-                                  )
-                                ) {
-                                  handleRoleChange(selectedStaffForManage.id, "demote", dept);
-                                }
-                              }}
-                            >
-                              Remove
-                            </button>
-                          )}
-                        </div>
-                      ))}
+                            {isMasterAdmin && (
+                              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                <div className="dept-perm-mode-pill-group" title="Control whether this Head can resolve grievances or only view them">
+                                  <button
+                                    type="button"
+                                    className={`dept-perm-mode-pill ${!isViewOnly ? "active" : ""}`}
+                                    disabled={processingId === selectedStaffForManage.id}
+                                    onClick={() => {
+                                      if (isViewOnly) {
+                                        handleSetHeadAccessMode(selectedStaffForManage.id, dept, "resolve");
+                                      }
+                                    }}
+                                  >
+                                    Can Resolve
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={`dept-perm-mode-pill ${isViewOnly ? "active" : ""}`}
+                                    disabled={processingId === selectedStaffForManage.id}
+                                    onClick={() => {
+                                      if (!isViewOnly) {
+                                        handleSetHeadAccessMode(selectedStaffForManage.id, dept, "view_only");
+                                      }
+                                    }}
+                                  >
+                                    View Only
+                                  </button>
+                                </div>
+
+                                <button
+                                  className="staff-btn-remove-simple"
+                                  disabled={processingId === selectedStaffForManage.id}
+                                  onClick={() => {
+                                    if (
+                                      window.confirm(
+                                        `Remove Head of "${dept}" role from ${selectedStaffForManage.fullName}?`
+                                      )
+                                    ) {
+                                      handleRoleChange(selectedStaffForManage.id, "demote", dept);
+                                    }
+                                  }}
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   ) : selectedStaffForManage.adminDepartment ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
@@ -1244,34 +1392,70 @@ function StaffRoleManager() {
                         }
 
                         return (
-                          <div className="staff-assign-row-simple">
-                            <select
-                              className="staff-assign-select-simple"
-                              value={selectedDeptToAssign}
-                              onChange={(e) => setSelectedDeptToAssign(e.target.value)}
-                            >
-                              <option value="">Select Department...</option>
-                              {availableToAdd.map((dept) => (
-                                <option key={dept} value={dept}>
-                                  {dept}
-                                </option>
-                              ))}
-                            </select>
+                          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                            <div className="staff-assign-row-simple">
+                              <select
+                                className="staff-assign-select-simple"
+                                value={selectedDeptToAssign}
+                                onChange={(e) => setSelectedDeptToAssign(e.target.value)}
+                              >
+                                <option value="">Select Department...</option>
+                                {availableToAdd.map((dept) => (
+                                  <option key={dept} value={dept}>
+                                    {dept}
+                                  </option>
+                                ))}
+                              </select>
 
-                            <button
-                              className="staff-assign-btn-simple"
-                              disabled={!selectedDeptToAssign || processingId === selectedStaffForManage.id}
-                              onClick={() => {
-                                if (!selectedDeptToAssign) return;
-                                handleRoleChange(
-                                  selectedStaffForManage.id,
-                                  "promote",
-                                  selectedDeptToAssign
-                                );
+                              <button
+                                className="staff-assign-btn-simple"
+                                disabled={!selectedDeptToAssign || processingId === selectedStaffForManage.id}
+                                onClick={() => {
+                                  if (!selectedDeptToAssign) return;
+                                  handleRoleChange(
+                                    selectedStaffForManage.id,
+                                    "promote",
+                                    selectedDeptToAssign,
+                                    selectedHeadAccessMode
+                                  );
+                                }}
+                              >
+                                {processingId === selectedStaffForManage.id ? "Assigning..." : "Assign as Head"}
+                              </button>
+                            </div>
+
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: "10px",
+                                padding: "6px 10px",
+                                background: "#f8fafc",
+                                border: "1px solid #e2e8f0",
+                                borderRadius: "8px",
+                                flexWrap: "wrap"
                               }}
                             >
-                              {processingId === selectedStaffForManage.id ? "Assigning..." : "Assign as Head"}
-                            </button>
+                              <span className="dept-perm-mode-label">Grievance Permission:</span>
+                              <div className="dept-perm-mode-pill-group">
+                                <button
+                                  type="button"
+                                  className={`dept-perm-mode-pill ${selectedHeadAccessMode !== "view_only" ? "active" : ""}`}
+                                  onClick={() => setSelectedHeadAccessMode("resolve")}
+                                >
+                                  Can Resolve
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`dept-perm-mode-pill ${selectedHeadAccessMode === "view_only" ? "active" : ""}`}
+                                  onClick={() => setSelectedHeadAccessMode("view_only")}
+                                >
+                                  <EyeIcon width="12" height="12" />
+                                  <span>View Only</span>
+                                </button>
+                              </div>
+                            </div>
                           </div>
                         );
                       })()}

@@ -5,6 +5,11 @@ import StaffUser from "../models/StaffUser.js";
 import IssueType from "../models/IssueType.js";
 import RoutingRule from "../models/RoutingRule.js";
 import AdminStaffModel from "../models/AdminStaffModel.js";
+import {
+  getDeptAdminAccessMode,
+  loadMergedStaffAccountById,
+  mergeAdminDepartmentPermissions
+} from "../utils/departmentAdminAccess.js";
 
 let initializedDefaults = false;
 const ensureDefaultPermissions = async () => {
@@ -87,15 +92,15 @@ export const getAllDepartmentsAdmin = async (req, res) => {
         StaffUser.find({
           role: { $in: ["staff", "admin"], $ne: "student" }
         })
-          .select("id fullName email role isDeptAdmin isMasterAdmin adminDepartment adminDepartments staffDepartment")
+          .select("id fullName email role isDeptAdmin isMasterAdmin adminDepartment adminDepartments adminDepartmentPermissions staffDepartment")
           .lean(),
         User.find({
           role: { $in: ["staff", "admin"], $ne: "student" }
         })
-          .select("id fullName email role isDeptAdmin isMasterAdmin adminDepartment adminDepartments staffDepartment")
+          .select("id fullName email role isDeptAdmin isMasterAdmin adminDepartment adminDepartments adminDepartmentPermissions staffDepartment")
           .lean(),
         AdminStaffModel.find({ isDeptAdmin: true })
-          .select("id fullName email isDeptAdmin adminDepartment adminDepartments")
+          .select("id fullName email isDeptAdmin adminDepartment adminDepartments adminDepartmentPermissions")
           .lean()
       ]);
 
@@ -165,11 +170,19 @@ export const getAllDepartmentsAdmin = async (req, res) => {
         if (a && a.id) {
           const key = String(a.id).trim().toUpperCase();
           if (!adminMap.has(key)) {
-            adminMap.set(key, { ...a });
+            adminMap.set(key, {
+              ...a,
+              accessMode: getDeptAdminAccessMode(a, dept.name)
+            });
           } else {
             const existing = adminMap.get(key);
             if (!existing.fullName && a.fullName) existing.fullName = a.fullName;
             if (!existing.email && a.email) existing.email = a.email;
+            existing.adminDepartmentPermissions = mergeAdminDepartmentPermissions(
+              existing.adminDepartmentPermissions,
+              a.adminDepartmentPermissions
+            );
+            existing.accessMode = getDeptAdminAccessMode(existing, dept.name);
           }
         }
       });
@@ -350,10 +363,25 @@ export const updateDepartment = async (req, res) => {
         Grievance.updateMany({ category: oldName }, { $set: { category: newName } }),
         User.updateMany({ adminDepartment: oldName }, { $set: { adminDepartment: newName } }),
         User.updateMany({ adminDepartments: oldName }, { $set: { "adminDepartments.$": newName } }),
+        User.updateMany(
+          { "adminDepartmentPermissions.department": oldName },
+          { $set: { "adminDepartmentPermissions.$[elem].department": newName } },
+          { arrayFilters: [{ "elem.department": oldName }] }
+        ),
         StaffUser.updateMany({ adminDepartment: oldName }, { $set: { adminDepartment: newName } }),
         StaffUser.updateMany({ adminDepartments: oldName }, { $set: { "adminDepartments.$": newName } }),
+        StaffUser.updateMany(
+          { "adminDepartmentPermissions.department": oldName },
+          { $set: { "adminDepartmentPermissions.$[elem].department": newName } },
+          { arrayFilters: [{ "elem.department": oldName }] }
+        ),
         AdminStaffModel.updateMany({ adminDepartment: oldName }, { $set: { adminDepartment: newName } }),
         AdminStaffModel.updateMany({ adminDepartments: oldName }, { $set: { "adminDepartments.$": newName } }),
+        AdminStaffModel.updateMany(
+          { "adminDepartmentPermissions.department": oldName },
+          { $set: { "adminDepartmentPermissions.$[elem].department": newName } },
+          { arrayFilters: [{ "elem.department": oldName }] }
+        ),
         IssueType.updateMany({ department: oldName }, { $set: { department: newName } }),
         RoutingRule.updateMany({ department: oldName }, { $set: { department: newName } })
       ]);
@@ -441,8 +469,8 @@ export const deleteDepartment = async (req, res) => {
     // Safety Checks: count linked records
     const [grievanceCount, staffUserCount, legacyUserCount] = await Promise.all([
       Grievance.countDocuments({ category: dept.name }),
-      StaffUser.countDocuments({ adminDepartment: dept.name }),
-      User.countDocuments({ adminDepartment: dept.name })
+      StaffUser.countDocuments({ $or: [{ adminDepartment: dept.name }, { adminDepartments: dept.name }] }),
+      User.countDocuments({ $or: [{ adminDepartment: dept.name }, { adminDepartments: dept.name }] })
     ]);
 
     const totalStaff = Math.max(staffUserCount, legacyUserCount);
@@ -500,6 +528,16 @@ export const getDepartmentPermissions = async (req, res) => {
       dept = allDepts.find(d => d.name.toLowerCase().replace(/&/g, 'and') === normQuery);
     }
 
+    let grievanceAccessMode = "resolve";
+    let canResolveGrievances = true;
+    if (req.user?.id) {
+      const actor = await loadMergedStaffAccountById(req.user.id, { StaffUser, User });
+      if (actor && !actor.isMasterAdmin && actor.isDeptAdmin) {
+        grievanceAccessMode = getDeptAdminAccessMode(actor, dept ? dept.name : cleanName);
+        canResolveGrievances = grievanceAccessMode !== "view_only";
+      }
+    }
+
     if (!dept) {
       return res.status(200).json({
         name: cleanName,
@@ -510,7 +548,9 @@ export const getDepartmentPermissions = async (req, res) => {
         allowRegisteredStudents: false,
         registeredStudentsMode: "write",
         allowRegisteredStaff: false,
-        registeredStaffMode: "write"
+        registeredStaffMode: "write",
+        grievanceAccessMode,
+        canResolveGrievances
       });
     }
 
@@ -523,7 +563,9 @@ export const getDepartmentPermissions = async (req, res) => {
       allowRegisteredStudents: !!dept.allowRegisteredStudents,
       registeredStudentsMode: dept.registeredStudentsMode || "write",
       allowRegisteredStaff: !!dept.allowRegisteredStaff,
-      registeredStaffMode: dept.registeredStaffMode || "write"
+      registeredStaffMode: dept.registeredStaffMode || "write",
+      grievanceAccessMode,
+      canResolveGrievances
     });
   } catch (error) {
     console.error("Error fetching dept permissions:", error);

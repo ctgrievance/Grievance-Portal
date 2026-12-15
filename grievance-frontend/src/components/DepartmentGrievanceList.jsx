@@ -22,7 +22,8 @@ function DepartmentGrievanceList({
   formatDate,
   isForwardedSection = false,
   isStudentSection = false,
-  currentDepartment = ""
+  currentDepartment = "",
+  canResolveGrievances = true
 }) {
   if (!grievances || grievances.length === 0) {
     return null;
@@ -175,7 +176,7 @@ function DepartmentGrievanceList({
                             >
                               <AlertCircleIcon width="12" height="12" style={{ color: "#b45309" }} /> Unassigned
                             </span>
-                            {openAssignPopup && isHeldByThisDept(g) && (
+                            {canResolveGrievances && openAssignPopup && isHeldByThisDept(g) && (
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -355,6 +356,24 @@ function DepartmentGrievanceList({
                         <div style={{ padding: "8px 12px", fontSize: "0.78rem", color: "#64748b", fontStyle: "italic", whiteSpace: "nowrap" }}>
                           <LockIcon width="12" height="12" style={{ verticalAlign: "middle", marginRight: "4px" }} /> Assigned to {g.category}
                         </div>
+                      ) : !canResolveGrievances ? (
+                        <>
+                          {setSelectedGrievance && (
+                            <button
+                              type="button"
+                              className="action-btn view-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedGrievance(g);
+                              }}
+                            >
+                              View Details
+                            </button>
+                          )}
+                          <div style={{ padding: "6px 10px", fontSize: "0.75rem", color: "#92400e", background: "#fef3c7", borderRadius: "4px", fontWeight: "600", whiteSpace: "nowrap", display: "flex", alignItems: "center", gap: "4px" }}>
+                            <LockIcon width="12" height="12" /> View Only Access
+                          </div>
+                        </>
                       ) : (
                         <>
                           {openAssignPopup && (

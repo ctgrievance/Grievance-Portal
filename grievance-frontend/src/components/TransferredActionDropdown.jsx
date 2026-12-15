@@ -18,7 +18,8 @@ export default function TransferredActionDropdown({
   onReject,
   onForward,
   onChat,
-  hasUnread = false
+  hasUnread = false,
+  canResolveGrievances = true
 }) {
   if (!grievance) return null;
 
@@ -49,7 +50,7 @@ export default function TransferredActionDropdown({
         {viewLabel}
       </button>
 
-      {isHeldByCurrentOwner && onResolve && (
+      {isHeldByCurrentOwner && canResolveGrievances && onResolve && (
         <button
           type="button"
           className="action-btn resolve-btn"
@@ -67,7 +68,7 @@ export default function TransferredActionDropdown({
         </button>
       )}
 
-      {isHeldByCurrentOwner && onReject && (
+      {isHeldByCurrentOwner && canResolveGrievances && onReject && (
         <button
           type="button"
           className="action-btn reject-btn"
@@ -88,7 +89,7 @@ export default function TransferredActionDropdown({
         </button>
       )}
 
-      {isHeldByCurrentOwner && onForward && (
+      {isHeldByCurrentOwner && canResolveGrievances && onForward && (
         <button
           type="button"
           className="action-btn forward-btn"
@@ -109,6 +110,25 @@ export default function TransferredActionDropdown({
         >
           Forward
         </button>
+      )}
+
+      {isHeldByCurrentOwner && !canResolveGrievances && (
+        <div
+          style={{
+            padding: "6px 10px",
+            fontSize: "0.75rem",
+            color: "#92400e",
+            background: "#fef3c7",
+            borderRadius: "4px",
+            fontWeight: "600",
+            display: "flex",
+            alignItems: "center",
+            gap: "4px",
+            whiteSpace: "nowrap"
+          }}
+        >
+          <LockIcon width="12" height="12" /> View Only Access
+        </div>
       )}
 
       {isHeldByCurrentOwner && onChat && (

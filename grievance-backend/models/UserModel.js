@@ -42,6 +42,15 @@ const userSchema = new mongoose.Schema({
   isDeptAdmin: { type: Boolean, default: false },
   adminDepartment: { type: String, default: "" },
   adminDepartments: { type: [String], default: [] },
+  adminDepartmentPermissions: {
+    type: [
+      {
+        department: { type: String, required: true },
+        accessMode: { type: String, enum: ["resolve", "view_only"], default: "resolve" }
+      }
+    ],
+    default: []
+  },
   isMasterAdmin: { type: Boolean, default: false }, // 🔥 Added for Transferable Ownership
 
   // Delegated feature permissions assigned by Dept Admin or Super Admin

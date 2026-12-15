@@ -16,6 +16,7 @@ import { UserRoleBadge } from "../utils/userRoleHelper";
 import ProfileHeaderButton from "../components/ProfileHeaderButton";
 import DepartmentSwitcher from "../components/DepartmentSwitcher";
 import DepartmentAdminNavbar from "../components/DepartmentAdminNavbar";
+import ViewOnlyGrievanceBanner from "../components/ViewOnlyGrievanceBanner";
 import ActionDropdown from "../components/ActionDropdown";
 import DepartmentFilterBar from "../components/DepartmentFilterBar";
 import DepartmentGrievanceList from "../components/DepartmentGrievanceList";
@@ -66,7 +67,8 @@ function AdmissionAdminDashboard() {
     allowRegisteredStudents,
     registeredStudentsMode,
     allowRegisteredStaff,
-    registeredStaffMode
+    registeredStaffMode,
+    canResolveGrievances
   } = useDepartmentPermissions(adminDept);
 
   // State
@@ -139,12 +141,19 @@ function AdmissionAdminDashboard() {
     setMsg("Updating status...");
     setStatusType("info");
     try {
+      const token = localStorage.getItem("grievance_token");
       const res = await fetch(`${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/grievances/update/${id}`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
         body: JSON.stringify({ status: newStatus, resolvedBy: userId }),
       });
-      if (!res.ok) throw new Error("Update failed");
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.message || "Update failed");
+      }
       setMsg("Status updated successfully!");
       setStatusType("success");
       fetchGrievances();
@@ -264,12 +273,19 @@ function AdmissionAdminDashboard() {
   };
   const handleResolveExtension = async (grievanceId, action) => {
     try {
+      const token = localStorage.getItem("grievance_token");
       const res = await fetch(`${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/grievances/extension/resolve/${grievanceId}`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action })
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ action, adminId: userId })
       });
-      if (!res.ok) throw new Error("Failed to resolve extension");
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.message || "Failed to resolve extension");
+      }
       alert(`Extension ${action.toLowerCase()} successfully`);
       window.location.reload();
     } catch (err) {
@@ -327,10 +343,12 @@ function AdmissionAdminDashboard() {
             staffMap={staffMap}
             onSelectGrievance={setSelectedGrievance}
             onRefresh={fetchGrievances}
+            canResolveGrievances={canResolveGrievances}
           />
         )}
         {activeTab === "grievances" && (
           <div className="card">
+            <ViewOnlyGrievanceBanner isVisible={!canResolveGrievances} departmentName="Admission" />
             <DepartmentGrievanceSectionTabs
               grievanceSection={grievanceSection}
               setGrievanceSection={setGrievanceSection}
@@ -372,13 +390,14 @@ function AdmissionAdminDashboard() {
                 grievances={filteredGrievances}
                 staffMap={staffMap}
                 setSelectedGrievance={setSelectedGrievance}
-                openAssignPopup={openAssignPopup}
-                onResolve={confirmResolve}
-                updateStatus={updateStatus}
+                openAssignPopup={canResolveGrievances ? openAssignPopup : undefined}
+                onResolve={canResolveGrievances ? confirmResolve : undefined}
+                updateStatus={canResolveGrievances ? updateStatus : undefined}
                 getDeadlineStatus={getDeadlineStatus}
                 formatDate={formatDate}
                 isForwardedSection={grievanceSection === "forwarded"}
                 currentDepartment="Admission"
+                canResolveGrievances={canResolveGrievances}
               />
             )}
 
@@ -390,11 +409,12 @@ function AdmissionAdminDashboard() {
           <GrievanceDetailsModal
             grievance={selectedGrievance}
             staffMap={staffMap}
-            canTransfer={true}
+            canTransfer={canResolveGrievances}
+            canResolveGrievances={canResolveGrievances}
             onClose={() => setSelectedGrievance(null)}
-            onDelete={handleDeleteGrievance}
-            onResolveExtension={handleResolveExtension}
-            onAssign={openAssignPopup}
+            onDelete={canResolveGrievances ? handleDeleteGrievance : undefined}
+            onResolveExtension={canResolveGrievances ? handleResolveExtension : undefined}
+            onAssign={canResolveGrievances ? openAssignPopup : undefined}
             onTransferred={() => {
               fetchGrievances();
               setSelectedGrievance(null);

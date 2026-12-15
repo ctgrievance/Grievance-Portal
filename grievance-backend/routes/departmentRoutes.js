@@ -8,12 +8,13 @@ import {
   deleteDepartment,
   getDepartmentPermissions
 } from "../controllers/departmentController.js";
+import { optionalVerifyToken } from "../middleware/verifyToken.js";
 
 const router = express.Router();
 
 // Public / Form endpoints (Active departments)
 router.get("/", getActiveDepartments);
-router.get("/permissions/:name", getDepartmentPermissions);
+router.get("/permissions/:name", optionalVerifyToken, getDepartmentPermissions);
 
 // Admin endpoints
 router.get("/all", getAllDepartmentsAdmin);

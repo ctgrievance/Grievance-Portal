@@ -18,101 +18,59 @@ import {
   getVerificationWindowHours,
   isVerificationWindowExpired,
 } from "../utils/verificationAutoClose.js";
+import {
+  normalizeDeptKey,
+  isDeptMatch,
+  canResolveDepartmentGrievances,
+  loadMergedDepartmentAdmins,
+  findDepartmentAdmins,
+  findAdminInList,
+  loadMergedStaffAccountById,
+} from "../utils/departmentAdminAccess.js";
 
 // 🔧 Helper to normalize department names for comparison (handles "&" vs "and", extra spaces, case)
-export const normalizeDept = (dept) =>
-  String(dept || "")
-    .trim()
-    .toLowerCase()
-    .replace(/\s*(?:&|and)\s*/g, " and ")
-    .replace(/\s+/g, " ");
-
-export const isDeptMatch = (deptA, deptB) => {
-  const normA = normalizeDept(deptA);
-  const normB = normalizeDept(deptB);
-  if (!normA || !normB) return false;
-  return normA === normB || normA.includes(normB) || normB.includes(normA);
-};
+export const normalizeDept = normalizeDeptKey;
+export { isDeptMatch };
 
 const SYSTEM_ASSIGN_SENTINELS = new Set(["SYSTEM_AUTO", "SYSTEM_REROUTED", "STAFF_ACCEPT"]);
 
-// Authoritative department-admin matcher: follows DepartmentController rules first, then fuzzy fallback
-const matchesAdminDepartment = (adminRecord, deptName, allowFallback = false) => {
-  if (!adminRecord || !adminRecord.isDeptAdmin || !deptName) return false;
-  const targetNorm = normalizeDept(deptName);
-  const deptList = Array.isArray(adminRecord.adminDepartments)
-    ? adminRecord.adminDepartments.filter(Boolean)
-    : [];
+const loadDepartmentAdmins = () =>
+  loadMergedDepartmentAdmins({ StaffUser, User, AdminStaffModel });
 
-  if (!allowFallback) {
-    if (deptList.length > 0) {
-      return deptList.some((d) => normalizeDept(d) === targetNorm);
-    }
-    return Boolean(adminRecord.adminDepartment && normalizeDept(adminRecord.adminDepartment) === targetNorm);
+const resolveDepartmentAdmins = async (department) => {
+  if (!department) return [];
+  try {
+    const admins = await loadDepartmentAdmins();
+    return findDepartmentAdmins(admins, department);
+  } catch (err) {
+    console.warn("⚠️ Could not resolve department admins:", err.message);
+    return [];
   }
-
-  return (
-    deptList.some((d) => isDeptMatch(d, deptName)) ||
-    Boolean(adminRecord.adminDepartment && isDeptMatch(adminRecord.adminDepartment, deptName))
-  );
-};
-
-const loadDepartmentAdmins = async () => {
-  const [staffAdmins, userAdmins, legacyAdminStaff] = await Promise.all([
-    StaffUser.find({ isDeptAdmin: true })
-      .select("id fullName email isDeptAdmin adminDepartment adminDepartments")
-      .lean(),
-    User.find({ isDeptAdmin: true })
-      .select("id fullName email isDeptAdmin adminDepartment adminDepartments")
-      .lean(),
-    AdminStaffModel.find({ isDeptAdmin: true })
-      .select("id fullName isDeptAdmin adminDepartment adminDepartments")
-      .lean(),
-  ]);
-
-  const merged = new Map();
-  for (const record of [...staffAdmins, ...userAdmins, ...legacyAdminStaff]) {
-    if (!record?.id) continue;
-    const key = String(record.id).trim().toUpperCase();
-    const existing = merged.get(key);
-    if (!existing) {
-      merged.set(key, { ...record });
-    } else {
-      if (!existing.fullName && record.fullName) existing.fullName = record.fullName;
-      if (!existing.email && record.email) existing.email = record.email;
-      if (
-        (!existing.adminDepartments || existing.adminDepartments.length === 0) &&
-        Array.isArray(record.adminDepartments) &&
-        record.adminDepartments.length > 0
-      ) {
-        existing.adminDepartments = record.adminDepartments;
-      }
-      if (!existing.adminDepartment && record.adminDepartment) {
-        existing.adminDepartment = record.adminDepartment;
-      }
-    }
-  }
-  return Array.from(merged.values());
-};
-
-const findAdminInList = (admins, department) => {
-  if (!department || !admins.length) return null;
-  return (
-    admins.find((a) => matchesAdminDepartment(a, department, false)) ||
-    admins.find((a) => matchesAdminDepartment(a, department, true)) ||
-    null
-  );
 };
 
 const resolveDepartmentAdmin = async (department) => {
-  if (!department) return null;
-  try {
-    const admins = await loadDepartmentAdmins();
-    return findAdminInList(admins, department);
-  } catch (err) {
-    console.warn("⚠️ Could not resolve department admin:", err.message);
-    return null;
+  const admins = await resolveDepartmentAdmins(department);
+  return admins.length > 0 ? admins[0] : null;
+};
+
+const checkActorCanMutateGrievance = async (req, grievance, explicitActorId = "") => {
+  const actorId = String(req?.user?.id || explicitActorId || "").trim().toUpperCase();
+  if (!actorId) return { allowed: true };
+
+  const holdingDept = (
+    grievance?.currentCustodian?.department ||
+    grievance?.category ||
+    ""
+  ).trim();
+
+  const actor = await loadMergedStaffAccountById(actorId, { StaffUser, User });
+  if (actor && !canResolveDepartmentGrievances(actor, holdingDept)) {
+    return {
+      allowed: false,
+      message: `❌ Access Denied: Your administrator access for "${holdingDept}" is View-Only. You cannot resolve, reject, assign, forward, remove, or modify grievances.`
+    };
   }
+  return { allowed: true };
 };
 
 // Enrich grievances so any SYSTEM_AUTO / SYSTEM_REROUTED or admin ID resolves to Department Admin ID & fullName
@@ -813,6 +771,10 @@ export const assignToStaff = async (req, res) => {
     ).trim();
 
     const requesterId = (adminId || req.user?.id || "").toString().trim().toUpperCase();
+    const mutationAccess = await checkActorCanMutateGrievance(req, existingGrievance, requesterId);
+    if (!mutationAccess.allowed) {
+      return res.status(403).json({ message: mutationAccess.message });
+    }
     const isMasterAdmin = req.user?.isMasterAdmin || requesterId === "10001";
 
     if (requesterId && !isMasterAdmin) {
@@ -1099,6 +1061,13 @@ export const updateGrievanceStatus = async (req, res) => {
       return res.status(404).json({ message: "Grievance not found" });
     }
 
+    if (typeof verificationAttempts !== "number") {
+      const mutationAccess = await checkActorCanMutateGrievance(req, existingGrievance, resolvedBy);
+      if (!mutationAccess.allowed) {
+        return res.status(403).json({ message: mutationAccess.message });
+      }
+    }
+
     // Prevent stale client reopen attempts once a grievance is already closed or its 36h window expired
     if (typeof verificationAttempts === "number") {
       if (existingGrievance.status === "Resolved") {
@@ -1292,18 +1261,20 @@ export const verifyResolution = async (req, res) => {
       if (staff) staffEmail = staff.email;
     }
 
-    // If Rejected, we also need Dept Admin email (Assigned By usually is Admin; fall back to Dept Admin by category)
+    // If Rejected, we also need Dept Admin emails (notify assignedBy + all heads of category)
+    let deptAdminEmails = [];
     if (action === "reject") {
       if (grievance.assignedBy && !SYSTEM_ASSIGN_SENTINELS.has(String(grievance.assignedBy).trim().toUpperCase())) {
         const admin = await StaffUser.findOne({ id: grievance.assignedBy })
           || await User.findOne({ id: grievance.assignedBy })
           || await StaffRecord.findOne({ id: grievance.assignedBy });
-        if (admin) deptAdminEmail = admin.email;
+        if (admin?.email) deptAdminEmails.push(admin.email);
       }
-      if (!deptAdminEmail) {
-        const deptAdmin = await resolveDepartmentAdmin(grievance.category);
-        if (deptAdmin?.email) deptAdminEmail = deptAdmin.email;
-      }
+      const deptAdmins = await resolveDepartmentAdmins(grievance.category);
+      deptAdmins.forEach((a) => {
+        if (a?.email) deptAdminEmails.push(a.email);
+      });
+      deptAdminEmails = Array.from(new Set(deptAdminEmails.map((e) => e.trim()).filter(Boolean)));
     }
 
     if (action === "accept") {
@@ -1345,7 +1316,11 @@ export const verifyResolution = async (req, res) => {
       emailSubject = "Resolution Rejected ❌ - Grievance Reopened";
       emailBody = `The student has <strong>REJECTED</strong> the proposed resolution for grievance #${id} and reopened it.<br><br><strong>Student Reason / Feedback:</strong> ${rejectionFeedback}<br><br>Please review and take necessary action immediately.`;
       if (staffEmail) notifyEmails.push(staffEmail);
-      if (deptAdminEmail && deptAdminEmail !== staffEmail) notifyEmails.push(deptAdminEmail);
+      deptAdminEmails.forEach((em) => {
+        if (em && em.toLowerCase() !== (staffEmail || "").toLowerCase() && !notifyEmails.includes(em)) {
+          notifyEmails.push(em);
+        }
+      });
     }
 
     await grievance.save();
@@ -1429,6 +1404,15 @@ export const resolveExtension = async (req, res) => {
 
     const grievance = await Grievance.findById(id);
     if (!grievance) return res.status(404).json({ message: "Grievance not found" });
+
+    const mutationAccess = await checkActorCanMutateGrievance(
+      req,
+      grievance,
+      req.body?.adminId || req.body?.resolvedBy
+    );
+    if (!mutationAccess.allowed) {
+      return res.status(403).json({ message: mutationAccess.message });
+    }
 
     if (act === 'approve') {
       grievance.deadlineDate = grievance.extensionRequest.requestedDate;
@@ -1551,6 +1535,16 @@ export const hideGrievance = async (req, res) => {
   try {
     const { id } = req.params;
     const userId = req.user.id; // From verifyToken
+
+    const grievance = await Grievance.findById(id);
+    if (!grievance) {
+      return res.status(404).json({ message: "Grievance not found" });
+    }
+
+    const mutationAccess = await checkActorCanMutateGrievance(req, grievance, userId);
+    if (!mutationAccess.allowed) {
+      return res.status(403).json({ message: mutationAccess.message });
+    }
 
     await Grievance.findByIdAndUpdate(id, {
       $addToSet: { hiddenFor: userId }
@@ -1704,6 +1698,11 @@ export const transferGrievance = async (req, res) => {
       return res.status(403).json({
         message: `❌ You do not have the right to forward this grievance. It is assigned to ${grievance.category}. Only administrators or assigned faculty of ${grievance.category} can forward or reassign it.`
       });
+    }
+
+    const mutationAccess = await checkActorCanMutateGrievance(req, grievance, senderStaffId);
+    if (!mutationAccess.allowed) {
+      return res.status(403).json({ message: mutationAccess.message });
     }
 
     const oldDepartment = grievance.category;
@@ -2165,6 +2164,10 @@ export const rejectGrievanceByStaff = async (req, res) => {
     }
 
     const staffId = (rejectedBy || req.user?.id || "STAFF").toString().trim().toUpperCase();
+    const mutationAccess = await checkActorCanMutateGrievance(req, grievance, staffId);
+    if (!mutationAccess.allowed) {
+      return res.status(403).json({ message: mutationAccess.message });
+    }
     let staffFullName = rejectedByName ? rejectedByName.trim() : "";
 
     // Resolve staff name if not provided
@@ -2192,12 +2195,9 @@ export const rejectGrievanceByStaff = async (req, res) => {
     // 📧 Fire asynchronous email notifications (non-blocking for fast UI response)
     (async () => {
       try {
-        // 1. Find Department Admin(s) of this grievance's category
+        // 1. Find ALL Department Admin(s) of this grievance's category (multi-head support)
         const deptName = grievance.category ? grievance.category.trim() : "";
-        const deptAdmins = await StaffUser.find({
-          adminDepartment: { $regex: new RegExp(`^${deptName}$`, "i") },
-          isDeptAdmin: true
-        }).select("email fullName id");
+        const deptAdmins = await resolveDepartmentAdmins(deptName);
 
         const adminEmailsSent = new Set();
 
@@ -2212,28 +2212,6 @@ export const rejectGrievanceByStaff = async (req, res) => {
               adminEmail: admin.email,
               adminName: admin.fullName
             });
-          }
-        }
-
-        // Fallback: check User collection if no admin email found in StaffUser
-        if (adminEmailsSent.size === 0) {
-          const fallbackAdmins = await User.find({
-            adminDepartment: { $regex: new RegExp(`^${deptName}$`, "i") },
-            isDeptAdmin: true
-          }).select("email fullName id");
-
-          for (const admin of fallbackAdmins) {
-            if (admin.email && !adminEmailsSent.has(admin.email.toLowerCase())) {
-              adminEmailsSent.add(admin.email.toLowerCase());
-              await sendStaffRejectionNotificationToAdmin({
-                grievance,
-                staffName: staffFullName,
-                staffId,
-                rejectionReason: trimmedReason,
-                adminEmail: admin.email,
-                adminName: admin.fullName
-              });
-            }
           }
         }
 

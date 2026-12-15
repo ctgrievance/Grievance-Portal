@@ -18,6 +18,15 @@ const AdminStaffSchema = new mongoose.Schema({
     type: [String],
     default: [],
   },
+  adminDepartmentPermissions: {
+    type: [
+      {
+        department: { type: String, required: true },
+        accessMode: { type: String, enum: ["resolve", "view_only"], default: "resolve" }
+      }
+    ],
+    default: [],
+  },
   isDeptAdmin: {
     type: Boolean,
     default: false, 

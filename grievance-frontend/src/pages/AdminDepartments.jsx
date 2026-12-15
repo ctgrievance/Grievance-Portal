@@ -194,8 +194,13 @@ function AdminDepartments() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
   const [selectedDept, setSelectedDept] = useState(null);
-  const [modalTab, setModalTab] = useState("general"); // "general" | "permissions" | "programs"
+  const [modalTab, setModalTab] = useState("general"); // "general" | "permissions" | "heads" | "programs"
   const [newProgramInput, setNewProgramInput] = useState("");
+  const [staffDirectory, setStaffDirectory] = useState([]);
+  const [headSearchQuery, setHeadSearchQuery] = useState("");
+  const [selectedNewHeadId, setSelectedNewHeadId] = useState("");
+  const [selectedNewHeadMode, setSelectedNewHeadMode] = useState("resolve");
+  const [headActionBusyId, setHeadActionBusyId] = useState(null);
 
   // Form State
   const [formData, setFormData] = useState({
@@ -239,9 +244,32 @@ function AdminDepartments() {
     }
   }, []);
 
+  const fetchStaffDirectory = useCallback(async () => {
+    try {
+      const token = localStorage.getItem("grievance_token");
+      const res = await fetch(
+        `${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/admin-staff/all`,
+        {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setStaffDirectory(
+          Array.isArray(data)
+            ? data.filter((s) => s.id && String(s.id).length !== 8 && !s.isMasterAdmin && String(s.id).toUpperCase() !== "10001")
+            : []
+        );
+      }
+    } catch (err) {
+      console.warn("Could not load staff directory for department heads:", err);
+    }
+  }, []);
+
   useEffect(() => {
     fetchDepartments();
-  }, [fetchDepartments]);
+    fetchStaffDirectory();
+  }, [fetchDepartments, fetchStaffDirectory]);
 
   // 🔌 Real-Time Socket.IO updates (reflects changes live without manual page refresh)
   useEffect(() => {
@@ -250,6 +278,7 @@ function AdminDepartments() {
 
     const handleRealtimeUpdate = () => {
       fetchDepartments(true);
+      fetchStaffDirectory();
     };
 
     socket.on("departments:updated", handleRealtimeUpdate);
@@ -263,7 +292,7 @@ function AdminDepartments() {
       socket.off("grievance:created", handleRealtimeUpdate);
       socket.off("grievance:updated", handleRealtimeUpdate);
     };
-  }, [fetchDepartments]);
+  }, [fetchDepartments, fetchStaffDirectory]);
 
   // ⏱️ Auto background polling fallback every 60 seconds (silent, zero UI flicker)
   useEffect(() => {
@@ -359,7 +388,7 @@ function AdminDepartments() {
   };
 
   // Open Edit Modal
-  const handleOpenEdit = (dept) => {
+  const handleOpenEdit = (dept, initialTab = "general") => {
     setSelectedDept(dept);
     setIsEditMode(true);
     setFormData({
@@ -380,8 +409,51 @@ function AdminDepartments() {
       programs: Array.isArray(dept.programs) ? [...dept.programs] : []
     });
     setNewProgramInput("");
-    setModalTab("general");
+    setHeadSearchQuery("");
+    setSelectedNewHeadId("");
+    setSelectedNewHeadMode("resolve");
+    setModalTab(initialTab);
     setIsModalOpen(true);
+  };
+
+  // Multi-Head Management Handlers (Super Admin)
+  const executeDeptHeadRoleAction = async ({ targetStaffId, action, departmentName, accessMode }) => {
+    setHeadActionBusyId(targetStaffId);
+    try {
+      const token = localStorage.getItem("grievance_token");
+      const requesterId = localStorage.getItem("grievance_id");
+      const res = await fetch(
+        `${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/admin-staff/role`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            requesterId,
+            targetStaffId,
+            action,
+            department: departmentName,
+            ...(accessMode ? { accessMode } : {})
+          })
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.message || "Failed to update department head");
+      }
+      showNotification(data.message || "Department head updated.", "success");
+      await Promise.all([fetchDepartments(true), fetchStaffDirectory()]);
+      if (action === "promote") {
+        setSelectedNewHeadId("");
+        setHeadSearchQuery("");
+      }
+    } catch (err) {
+      showNotification(err.message, "error");
+    } finally {
+      setHeadActionBusyId(null);
+    }
   };
 
   // Program Management in Modal
@@ -739,17 +811,70 @@ function AdminDepartments() {
                       </td>
 
                       <td style={{ fontSize: "0.84rem" }}>
-                        {dept.currentAdmin ? (
-                          <span
-                            className="dept-admin-name"
-                            title={dept.currentAdmin.fullName || dept.currentAdmin.id}
-                          >
-                            {dept.currentAdmin.fullName || dept.currentAdmin.id}
-                          </span>
+                        {Array.isArray(dept.currentAdmins) && dept.currentAdmins.length > 0 ? (
+                          <div style={{ display: "flex", flexDirection: "column", gap: "4px", alignItems: "flex-start" }}>
+                            {dept.currentAdmins.map((admin) => (
+                              <span
+                                key={admin.id}
+                                className="dept-admin-name"
+                                title={`${admin.fullName || admin.id} (#${admin.id}) — ${admin.accessMode === "view_only" ? "View Only Grievances" : "Can Resolve Grievances"}`}
+                                style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}
+                              >
+                                <span>{admin.fullName || admin.id}</span>
+                                {admin.accessMode === "view_only" && (
+                                  <span
+                                    style={{
+                                      fontSize: "0.66rem",
+                                      background: "#fef3c7",
+                                      color: "#92400e",
+                                      border: "1px solid #fde68a",
+                                      padding: "0 5px",
+                                      borderRadius: "4px",
+                                      fontWeight: "700"
+                                    }}
+                                  >
+                                    View Only
+                                  </span>
+                                )}
+                              </span>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEdit(dept, "heads")}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                padding: 0,
+                                color: "#2563eb",
+                                fontSize: "0.72rem",
+                                fontWeight: "600",
+                                cursor: "pointer"
+                              }}
+                            >
+                              + Manage Heads ({dept.currentAdmins.length})
+                            </button>
+                          </div>
                         ) : (
-                          <span className="dept-admin-unassigned">
-                            Unassigned
-                          </span>
+                          <div style={{ display: "flex", flexDirection: "column", gap: "3px", alignItems: "flex-start" }}>
+                            <span className="dept-admin-unassigned">
+                              Unassigned
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEdit(dept, "heads")}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                padding: 0,
+                                color: "#2563eb",
+                                fontSize: "0.72rem",
+                                fontWeight: "600",
+                                cursor: "pointer"
+                              }}
+                            >
+                              + Assign Head
+                            </button>
+                          </div>
                         )}
                       </td>
 
@@ -836,9 +961,11 @@ function AdminDepartments() {
 
                   <div className="dept-mcard-details">
                     <div className="dept-mcard-detail-item">
-                      <span className="lbl">Dept Admin</span>
+                      <span className="lbl">Dept Heads</span>
                       <span className="val">
-                        {dept.currentAdmin?.fullName || dept.currentAdmin?.id || "Unassigned"}
+                        {Array.isArray(dept.currentAdmins) && dept.currentAdmins.length > 0
+                          ? dept.currentAdmins.map((a) => `${a.fullName || a.id}${a.accessMode === "view_only" ? " (View Only)" : ""}`).join(", ")
+                          : (dept.currentAdmin?.fullName || dept.currentAdmin?.id || "Unassigned")}
                       </span>
                     </div>
                     <div className="dept-mcard-detail-item">
@@ -916,6 +1043,28 @@ function AdminDepartments() {
                   </span>
                 )}
               </button>
+              {isEditMode && selectedDept && (
+                <button
+                  type="button"
+                  className={`dept-modal-tab-btn ${modalTab === "heads" ? "active" : ""}`}
+                  onClick={() => setModalTab("heads")}
+                >
+                  Dept Heads
+                  <span
+                    style={{
+                      background: "#eef2ff",
+                      color: "#4338ca",
+                      fontSize: "0.68rem",
+                      padding: "1px 6px",
+                      borderRadius: "10px",
+                      fontWeight: "700",
+                      marginLeft: "5px"
+                    }}
+                  >
+                    {(departments.find((d) => d._id === selectedDept._id)?.currentAdmins ?? selectedDept.currentAdmins ?? []).length}
+                  </span>
+                </button>
+              )}
             </div>
 
             {/* Modal Form */}
@@ -1294,24 +1443,230 @@ function AdminDepartments() {
                     </div>
                   </div>
                 )}
+
+                {modalTab === "heads" && isEditMode && selectedDept && (() => {
+                  const liveDept = departments.find((d) => d._id === selectedDept._id) || selectedDept;
+                  const currentHeads = Array.isArray(liveDept.currentAdmins) ? liveDept.currentAdmins : [];
+                  const existingHeadIds = new Set(currentHeads.map((h) => String(h.id || "").trim().toUpperCase()));
+                  const q = headSearchQuery.trim().toLowerCase();
+                  const eligibleStaff = staffDirectory
+                    .filter((s) => !existingHeadIds.has(String(s.id || "").trim().toUpperCase()))
+                    .filter((s) => {
+                      if (!q) return true;
+                      return (
+                        (s.fullName || "").toLowerCase().includes(q) ||
+                        (s.id || "").toLowerCase().includes(q) ||
+                        (s.staffDepartment || "").toLowerCase().includes(q)
+                      );
+                    });
+
+                  return (
+                    <div className="dept-perm-section" style={{ gap: "14px" }}>
+                      <div className="dept-perm-section-title">
+                        Allocated Heads for {liveDept.name} ({currentHeads.length})
+                      </div>
+
+                      {currentHeads.length === 0 ? (
+                        <div style={{ padding: "14px", background: "#f8fafc", border: "1px dashed #cbd5e1", borderRadius: "8px", fontSize: "0.84rem", color: "#64748b" }}>
+                          No Department Heads are assigned yet. Appoint one or more Heads below.
+                        </div>
+                      ) : (
+                        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                          {currentHeads.map((head) => {
+                            const isViewOnly = head.accessMode === "view_only";
+                            const busy = headActionBusyId === head.id;
+                            return (
+                              <div
+                                key={head.id}
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "space-between",
+                                  gap: "10px",
+                                  flexWrap: "wrap",
+                                  padding: "10px 12px",
+                                  borderRadius: "10px",
+                                  border: "1px solid #e2e8f0",
+                                  background: "#f8fafc"
+                                }}
+                              >
+                                <div>
+                                  <div style={{ fontWeight: "700", fontSize: "0.88rem", color: "#0f172a" }}>
+                                    {head.fullName || head.id}{" "}
+                                    <span style={{ fontSize: "0.74rem", fontWeight: "600", color: "#64748b" }}>
+                                      #{head.id}
+                                    </span>
+                                  </div>
+                                  {head.email && (
+                                    <div style={{ fontSize: "0.75rem", color: "#64748b" }}>{head.email}</div>
+                                  )}
+                                </div>
+
+                                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                  <div className="dept-perm-mode-pill-group">
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      className={`dept-perm-mode-pill ${!isViewOnly ? "active" : ""}`}
+                                      onClick={() => {
+                                        if (isViewOnly) {
+                                          executeDeptHeadRoleAction({
+                                            targetStaffId: head.id,
+                                            action: "set_dept_access",
+                                            departmentName: liveDept.name,
+                                            accessMode: "resolve"
+                                          });
+                                        }
+                                      }}
+                                    >
+                                      Can Resolve
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      className={`dept-perm-mode-pill ${isViewOnly ? "active" : ""}`}
+                                      onClick={() => {
+                                        if (!isViewOnly) {
+                                          executeDeptHeadRoleAction({
+                                            targetStaffId: head.id,
+                                            action: "set_dept_access",
+                                            departmentName: liveDept.name,
+                                            accessMode: "view_only"
+                                          });
+                                        }
+                                      }}
+                                    >
+                                      <EyeIcon width="12" height="12" />
+                                      <span>View Only</span>
+                                    </button>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      if (window.confirm(`Remove ${head.fullName || head.id} as Head of "${liveDept.name}"?`)) {
+                                        executeDeptHeadRoleAction({
+                                          targetStaffId: head.id,
+                                          action: "demote",
+                                          departmentName: liveDept.name
+                                        });
+                                      }
+                                    }}
+                                    style={{
+                                      padding: "5px 10px",
+                                      borderRadius: "6px",
+                                      border: "1px solid #fecaca",
+                                      background: "#fef2f2",
+                                      color: "#dc2626",
+                                      fontSize: "0.75rem",
+                                      fontWeight: "600",
+                                      cursor: busy ? "not-allowed" : "pointer"
+                                    }}
+                                  >
+                                    Remove
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div style={{ borderTop: "1px dashed #cbd5e1", paddingTop: "12px", display: "flex", flexDirection: "column", gap: "10px" }}>
+                        <div className="dept-perm-section-title">Appoint Additional Department Head</div>
+
+                        <input
+                          type="text"
+                          className="dept-form-input"
+                          placeholder="Filter staff by name, ID, or department..."
+                          value={headSearchQuery}
+                          onChange={(e) => setHeadSearchQuery(e.target.value)}
+                        />
+
+                        <select
+                          className="dept-form-select"
+                          value={selectedNewHeadId}
+                          onChange={(e) => setSelectedNewHeadId(e.target.value)}
+                        >
+                          <option value="">Select staff member ({eligibleStaff.length} available)...</option>
+                          {eligibleStaff.slice(0, 150).map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.fullName || s.id} (#{s.id}){s.staffDepartment ? ` — ${s.staffDepartment}` : ""}
+                            </option>
+                          ))}
+                        </select>
+
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
+                          <div className="dept-perm-mode-pill-group">
+                            <button
+                              type="button"
+                              className={`dept-perm-mode-pill ${selectedNewHeadMode !== "view_only" ? "active" : ""}`}
+                              onClick={() => setSelectedNewHeadMode("resolve")}
+                            >
+                              Can Resolve
+                            </button>
+                            <button
+                              type="button"
+                              className={`dept-perm-mode-pill ${selectedNewHeadMode === "view_only" ? "active" : ""}`}
+                              onClick={() => setSelectedNewHeadMode("view_only")}
+                            >
+                              <EyeIcon width="12" height="12" />
+                              <span>View Only</span>
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            className="dept-btn-save"
+                            disabled={!selectedNewHeadId || Boolean(headActionBusyId)}
+                            onClick={() => {
+                              if (!selectedNewHeadId) return;
+                              executeDeptHeadRoleAction({
+                                targetStaffId: selectedNewHeadId,
+                                action: "promote",
+                                departmentName: liveDept.name,
+                                accessMode: selectedNewHeadMode
+                              });
+                            }}
+                          >
+                            {headActionBusyId ? "Appointing..." : "+ Appoint as Head"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Modal Footer */}
               <div className="dept-modal-footer">
-                <button
-                  type="button"
-                  className="dept-btn-cancel"
-                  onClick={handleCloseModal}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="dept-btn-save"
-                >
-                  {submitting ? "Saving..." : isEditMode ? "Save Changes" : "Save Department"}
-                </button>
+                {modalTab === "heads" ? (
+                  <button
+                    type="button"
+                    className="dept-btn-save"
+                    onClick={handleCloseModal}
+                  >
+                    Done
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="dept-btn-cancel"
+                      onClick={handleCloseModal}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="dept-btn-save"
+                    >
+                      {submitting ? "Saving..." : isEditMode ? "Save Changes" : "Save Department"}
+                    </button>
+                  </>
+                )}
               </div>
             </form>
           </div>

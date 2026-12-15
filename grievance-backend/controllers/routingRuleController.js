@@ -5,7 +5,9 @@ import User from "../models/UserModel.js";
 import StaffRecord from "../models/StaffRecord.js";
 import Grievance from "../models/GrievanceModel.js";
 import Department from "../models/Department.js";
+import AdminStaffModel from "../models/AdminStaffModel.js";
 import { sendRoutingReminderEmail } from "../utils/emailService.js";
+import { loadMergedDepartmentAdmins, findDepartmentAdmins } from "../utils/departmentAdminAccess.js";
 
 // Helper to normalize department names consistently across extra spaces and '&' vs 'and'
 const normDeptKey = (s) =>
@@ -425,10 +427,8 @@ export const getRoutingHealthAudit = async (req, res) => {
     // 3. Fetch all active routing rules
     const allRules = await RoutingRule.find({ isActive: true }).lean();
 
-    // 4. Fetch all department administrators
-    const adminUsers = await User.find({ isDeptAdmin: true })
-      .select("id fullName email adminDepartment adminDepartments")
-      .lean();
+    // 4. Fetch all department administrators (across StaffUser, User, AdminStaffModel)
+    const adminUsers = await loadMergedDepartmentAdmins({ StaffUser, User, AdminStaffModel });
 
     // 5. Aggregate metrics per department
     const departmentAudits = [];
@@ -479,23 +479,12 @@ export const getRoutingHealthAudit = async (req, res) => {
         }
       });
 
-      // Find department admins
-      const admins = adminUsers
-        .filter((u) => {
-          const primary = normDeptKey(u.adminDepartment);
-          if (primary === deptKey) return true;
-          if (Array.isArray(u.adminDepartments)) {
-            return u.adminDepartments.some(
-              (d) => normDeptKey(d) === deptKey
-            );
-          }
-          return false;
-        })
-        .map((u) => ({
-          id: u.id,
-          fullName: u.fullName || "Department Admin",
-          email: u.email || ""
-        }));
+      // Find department admins (supports multiple co-heads per department)
+      const admins = findDepartmentAdmins(adminUsers, deptName).map((u) => ({
+        id: u.id,
+        fullName: u.fullName || "Department Admin",
+        email: u.email || ""
+      }));
 
       const totalIssues = deptIssues.length;
       const routedCount = routedIssues.length;
@@ -662,9 +651,7 @@ export const broadcastRoutingReminders = async (req, res) => {
     // 1. Fetch all active issue types, routing rules, and admin users
     const allIssues = await IssueType.find({ isActive: true }).lean();
     const allRules = await RoutingRule.find({ isActive: true }).lean();
-    const adminUsers = await User.find({ isDeptAdmin: true })
-      .select("id fullName email adminDepartment adminDepartments")
-      .lean();
+    const adminUsers = await loadMergedDepartmentAdmins({ StaffUser, User, AdminStaffModel });
 
     // Group issues by department
     const deptMap = new Map();
@@ -700,56 +687,50 @@ export const broadcastRoutingReminders = async (req, res) => {
 
       if (unrouted.length === 0) continue; // All routed, skip!
 
-      // Find department admin
-      const admins = adminUsers.filter((u) => {
-        const primary = normDeptKey(u.adminDepartment);
-        if (primary === deptKey) return true;
-        if (Array.isArray(u.adminDepartments)) {
-          return u.adminDepartments.some(
-            (d) => normDeptKey(d) === deptKey
+      // Find all department admins (supports multiple co-heads per department)
+      const admins = findDepartmentAdmins(adminUsers, deptData.name);
+      const uniqueEmails = Array.from(
+        new Set(admins.map((a) => (a.email || "").trim()).filter(Boolean))
+      );
+
+      if (uniqueEmails.length === 0) continue;
+
+      const deptRegex = new RegExp(`^${deptData.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
+      for (const emailAddr of uniqueEmails) {
+        const matchedAdmin = admins.find((a) => (a.email || "").trim().toLowerCase() === emailAddr.toLowerCase());
+        try {
+          await sendRoutingReminderEmail({
+            toEmail: emailAddr,
+            adminName: matchedAdmin?.fullName || "Department Administrator",
+            department: deptData.name,
+            unroutedIssues: unrouted,
+            customNote: customNote || "",
+            superAdminName: superAdminName || "Super Administrator"
+          });
+
+          await Department.findOneAndUpdate(
+            { name: { $regex: deptRegex } },
+            {
+              lastRoutingReminderAt: now,
+              lastRoutingReminderTo: uniqueEmails.join(", ")
+            }
           );
+
+          results.push({
+            department: deptData.name,
+            adminEmail: emailAddr,
+            unroutedCount: unrouted.length,
+            status: "sent"
+          });
+        } catch (err) {
+          console.error(`Failed to send broadcast reminder to ${deptData.name} (${emailAddr}):`, err);
+          results.push({
+            department: deptData.name,
+            adminEmail: emailAddr,
+            status: "failed",
+            error: err.message
+          });
         }
-        return false;
-      });
-
-      if (admins.length === 0) continue;
-
-      const targetAdmin = admins[0];
-      if (!targetAdmin.email) continue;
-
-      try {
-        await sendRoutingReminderEmail({
-          toEmail: targetAdmin.email.trim(),
-          adminName: targetAdmin.fullName || "Department Administrator",
-          department: deptData.name,
-          unroutedIssues: unrouted,
-          customNote: customNote || "",
-          superAdminName: superAdminName || "Super Administrator"
-        });
-
-        const deptRegex = new RegExp(`^${deptData.name}$`, "i");
-        await Department.findOneAndUpdate(
-          { name: { $regex: deptRegex } },
-          {
-            lastRoutingReminderAt: now,
-            lastRoutingReminderTo: targetAdmin.email.trim()
-          }
-        );
-
-        results.push({
-          department: deptData.name,
-          adminEmail: targetAdmin.email,
-          unroutedCount: unrouted.length,
-          status: "sent"
-        });
-      } catch (err) {
-        console.error(`Failed to send broadcast reminder to ${deptData.name}:`, err);
-        results.push({
-          department: deptData.name,
-          adminEmail: targetAdmin.email,
-          status: "failed",
-          error: err.message
-        });
       }
     }
 

@@ -1,7 +1,7 @@
 console.log("✅ grievanceRoutes loaded");
 
 import express from "express";
-import { verifyToken } from "../middleware/verifyToken.js";
+import { verifyToken, optionalVerifyToken } from "../middleware/verifyToken.js";
 import Grievance from "../models/GrievanceModel.js";
 
 import {
@@ -56,7 +56,7 @@ router.get("/all", getAllGrievances);
 router.get("/category/:category", getCategoryGrievances);
 router.get("/department/:department", getCategoryGrievances); // Reuse for department grievances
 router.get("/by-student-school/:school", getGrievancesByStudentSchool); // All grievances submitted by students of this school
-router.put("/assign/:id", assignToStaff);
+router.put("/assign/:id", optionalVerifyToken, assignToStaff);
 
 /* ================= STAFF ================= */
 
@@ -65,18 +65,18 @@ router.get("/staff-rating/:staffId", getStaffRatingsSummary);
 
 /* ================= UPDATE (STAFF / ADMIN) ================= */
 
-router.put("/update/:id", updateGrievanceStatus);
-router.put("/reject/:id", rejectGrievanceByStaff);
+router.put("/update/:id", optionalVerifyToken, updateGrievanceStatus);
+router.put("/reject/:id", optionalVerifyToken, rejectGrievanceByStaff);
 
 /* ================= EXTENSION ================= */
 
 router.post("/extension/request/:id", requestExtension);
-router.post("/extension/resolve/:id", resolveExtension);
-router.put("/extension/resolve/:id", resolveExtension);
+router.post("/extension/resolve/:id", optionalVerifyToken, resolveExtension);
+router.put("/extension/resolve/:id", optionalVerifyToken, resolveExtension);
 
 /* ================= 🔁 RE-ROUTING & TRANSFER ================= */
 
-router.post("/transfer/:id", transferGrievance);
+router.post("/transfer/:id", optionalVerifyToken, transferGrievance);
 router.get("/staff-transfers/:staffId", getStaffTransferHistory);
 router.get("/department-transfers/:department", getDepartmentTransferHistory);
 

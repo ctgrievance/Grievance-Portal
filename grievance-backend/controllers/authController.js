@@ -10,6 +10,7 @@ import jwt from "jsonwebtoken";
 import { sendEmailOtp } from "../utils/emailService.js";
 import { syncSingleStudentRegistration, syncSingleStaffRegistration } from "../utils/registrationSyncService.js";
 import { invalidateComparisonCache } from "./registeredUserController.js";
+import { mergeAdminDepartmentPermissions } from "../utils/departmentAdminAccess.js";
 
 
 const sendSms = async (phone, otp, customMessage = null) => {
@@ -545,6 +546,10 @@ export const loginUser = async (req, res) => {
       effectiveAdminDepts = [];
     }
 
+    const effectiveDeptAdminPermissions = (actualRole === "admin")
+      ? mergeAdminDepartmentPermissions(user.adminDepartmentPermissions, legacyUser?.adminDepartmentPermissions)
+      : [];
+
     const resolvedDept = (actualRole === "student")
       ? (user.school || user.department || user.program || legacyUser?.school || "")
       : (user.staffDepartment || legacyUser?.staffDepartment || user.department || legacyUser?.department || effectiveAdminDept || "");
@@ -556,6 +561,7 @@ export const loginUser = async (req, res) => {
       isDeptAdmin: isDept,
       adminDepartment: effectiveAdminDept,
       adminDepartments: effectiveAdminDepts,
+      adminDepartmentPermissions: effectiveDeptAdminPermissions,
       isMasterAdmin: isMaster
     };
 
@@ -576,6 +582,7 @@ export const loginUser = async (req, res) => {
         isDeptAdmin: isDept,
         adminDepartment: effectiveAdminDept,
         adminDepartments: effectiveAdminDepts,
+        adminDepartmentPermissions: effectiveDeptAdminPermissions,
         isMasterAdmin: isMaster,
         school: user.school || legacyUser?.school || "",
         program: user.program || legacyUser?.program || "",
@@ -667,6 +674,10 @@ export const verifyLogin = async (req, res) => {
       effectiveAdminDepts = [];
     }
 
+    const effectiveDeptAdminPermissions = (actualRole === "admin")
+      ? mergeAdminDepartmentPermissions(user.adminDepartmentPermissions, legacyUser?.adminDepartmentPermissions)
+      : [];
+
     const resolvedDept = (actualRole === "student")
       ? (user.school || user.department || user.program || legacyUser?.school || "")
       : (user.staffDepartment || legacyUser?.staffDepartment || user.department || legacyUser?.department || effectiveAdminDept || "");
@@ -678,6 +689,7 @@ export const verifyLogin = async (req, res) => {
       isDeptAdmin: isDept,
       adminDepartment: effectiveAdminDept,
       adminDepartments: effectiveAdminDepts,
+      adminDepartmentPermissions: effectiveDeptAdminPermissions,
       isMasterAdmin: isMaster,
       delegatedPermissions: user.delegatedPermissions || legacyUser?.delegatedPermissions || {}
     };
@@ -699,6 +711,7 @@ export const verifyLogin = async (req, res) => {
         isDeptAdmin: isDept,
         adminDepartment: effectiveAdminDept,
         adminDepartments: effectiveAdminDepts,
+        adminDepartmentPermissions: effectiveDeptAdminPermissions,
         isMasterAdmin: isMaster,
         school: user.school || legacyUser?.school || "",
         program: user.program || legacyUser?.program || "",
@@ -961,6 +974,8 @@ export const getUserProfile = async (req, res) => {
       program: studentProgram,
       department: dept,
       adminDepartment: user.adminDepartment || "",
+      adminDepartments: Array.isArray(user.adminDepartments) ? user.adminDepartments : [],
+      adminDepartmentPermissions: Array.isArray(user.adminDepartmentPermissions) ? user.adminDepartmentPermissions : [],
       staffDepartment: user.staffDepartment || "",
       isDeptAdmin: user.isDeptAdmin || false,
       isMasterAdmin: user.isMasterAdmin || false,

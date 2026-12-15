@@ -47,6 +47,14 @@ import RoutingRule from "./models/RoutingRule.js"; // Import RoutingRule Model
 import { hideGrievance } from "./controllers/grievanceController.js";
 import { invalidateComparisonCache } from "./controllers/registeredUserController.js";
 import { startVerificationAutoCloseJob } from "./utils/verificationAutoClose.js";
+import {
+  normalizeAccessMode,
+  normalizeDeptKey,
+  getDeptAdminAccessMode,
+  upsertAdminDepartmentPermission,
+  pruneAdminDepartmentPermissions,
+  mergeAdminDepartmentPermissions,
+} from "./utils/departmentAdminAccess.js";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -350,6 +358,15 @@ const userSchema = new mongoose.Schema({
   isDeptAdmin: { type: Boolean, default: false },
   adminDepartment: { type: String, default: "" },
   adminDepartments: { type: [String], default: [] },
+  adminDepartmentPermissions: {
+    type: [
+      {
+        department: { type: String, required: true },
+        accessMode: { type: String, enum: ["resolve", "view_only"], default: "resolve" }
+      }
+    ],
+    default: []
+  },
   isMasterAdmin: { type: Boolean, default: false } // 🔥 Added for Transferable Ownership
 });
 
@@ -673,23 +690,32 @@ app.get("/api/admin/all-users", verifyToken, async (req, res) => {
 // New Route Name: /api/admin-staff/role (Matches Frontend)
 app.post("/api/admin-staff/role", verifyToken, async (req, res) => {
   try {
-    const { targetStaffId, action, department } = req.body;
+    const { targetStaffId, action, department, accessMode } = req.body;
 
-    // 1. Requester Validation (From Token)
-    const requesterId = req.user.id;
-    const requester = await User.findOne({ id: requesterId });
+    // 1. Requester Validation (From Token + Authoritative DB lookup across User & StaffUser)
+    const requesterId = String(req.user.id || "").trim().toUpperCase();
+    const [reqUserDoc, reqStaffDoc] = await Promise.all([
+      User.findOne({ id: requesterId }),
+      StaffUser.findOne({ id: requesterId }),
+    ]);
 
-    if (!requester) return res.status(403).json({ message: "❌ Access Denied" });
+    if (!reqUserDoc && !reqStaffDoc) {
+      return res.status(403).json({ message: "❌ Access Denied" });
+    }
+
+    const requester = reqStaffDoc || reqUserDoc;
+    const isMaster = Boolean(
+      requesterId === "10001" ||
+      reqUserDoc?.isMasterAdmin ||
+      reqStaffDoc?.isMasterAdmin
+    );
+    const isDeptAdmin = Boolean(reqUserDoc?.isDeptAdmin || reqStaffDoc?.isDeptAdmin);
 
     // DEBUG LOG ADDED
     console.log(`🔍 ROLE CHECK: Requester: ${requester.id} (${requester.fullName})`);
-    console.log(`   ➤ isMasterAdmin (DB): ${requester.isMasterAdmin}`);
-    console.log(`   ➤ isDeptAdmin (DB): ${requester.isDeptAdmin}`);
+    console.log(`   ➤ isMasterAdmin (DB): ${isMaster}`);
+    console.log(`   ➤ isDeptAdmin (DB): ${isDeptAdmin}`);
     console.log(`   ➤ Token Payload Master: ${req.user.isMasterAdmin}`);
-
-    // Master Admin Check (Database Driven)
-    const isMaster = requester.isMasterAdmin;
-    const isDeptAdmin = requester.isDeptAdmin;
 
     // Permissions Check
     if (!isMaster && !isDeptAdmin) {
@@ -698,8 +724,10 @@ app.post("/api/admin-staff/role", verifyToken, async (req, res) => {
 
     // Collect all departments requester has admin rights for
     const requesterDepts = [
-      ...(Array.isArray(requester.adminDepartments) ? requester.adminDepartments : []),
-      requester.adminDepartment
+      ...(Array.isArray(reqStaffDoc?.adminDepartments) ? reqStaffDoc.adminDepartments : []),
+      ...(Array.isArray(reqUserDoc?.adminDepartments) ? reqUserDoc.adminDepartments : []),
+      reqStaffDoc?.adminDepartment,
+      reqUserDoc?.adminDepartment,
     ].filter(Boolean);
 
     // Dept Admin Restriction: Can only add to own department
@@ -718,17 +746,37 @@ app.post("/api/admin-staff/role", verifyToken, async (req, res) => {
       return res.status(403).json({ message: "❌ Account 10001 is protected and cannot be modified." });
     }
 
-    const targetMember = await User.findOne({ id: safeTargetId });
+    const [targetUserDoc, targetStaffDoc] = await Promise.all([
+      User.findOne({ id: safeTargetId }),
+      StaffUser.findOne({ id: safeTargetId }),
+    ]);
 
+    const targetMember = targetUserDoc || targetStaffDoc;
     if (!targetMember) return res.status(404).json({ message: "Target staff member not found." });
+
+    const targetIsDeptAdmin = Boolean(targetUserDoc?.isDeptAdmin || targetStaffDoc?.isDeptAdmin);
+    const targetAdminDepts = Array.from(
+      new Set(
+        [
+          ...(Array.isArray(targetStaffDoc?.adminDepartments) ? targetStaffDoc.adminDepartments : []),
+          ...(Array.isArray(targetUserDoc?.adminDepartments) ? targetUserDoc.adminDepartments : []),
+          targetStaffDoc?.adminDepartment,
+          targetUserDoc?.adminDepartment,
+        ].filter(Boolean)
+      )
+    );
+    const mergedTargetDeptPerms = mergeAdminDepartmentPermissions(
+      targetStaffDoc?.adminDepartmentPermissions,
+      targetUserDoc?.adminDepartmentPermissions
+    );
 
     // Dept Admin Restriction: Cannot manage staff of other departments
     if (!isMaster && isDeptAdmin && action === "demote") {
       const targetDepts = [
-        ...(Array.isArray(targetMember.adminDepartments) ? targetMember.adminDepartments : []),
-        targetMember.adminDepartment,
-        targetMember.staffDepartment,
-        targetMember.department
+        ...targetAdminDepts,
+        targetStaffDoc?.staffDepartment,
+        targetUserDoc?.staffDepartment,
+        targetUserDoc?.department,
       ].filter(Boolean);
       const isTargetInMyDept = targetDepts.some(td => requesterDepts.some(rd => rd.toLowerCase() === td.toLowerCase()));
       if (!isTargetInMyDept) {
@@ -739,151 +787,58 @@ app.post("/api/admin-staff/role", verifyToken, async (req, res) => {
     // 3. Perform Action
     if (action === "promote" || action === "assign_team") {
       const isAssigningTeam = action === "assign_team" || (!isMaster && action === "promote");
-
-      // Check if another admin already exists for this department (only if appointing as Head)
-      if (isMaster && !isAssigningTeam) {
-        const existingAdmin = await User.findOne({
-          $or: [
-            { adminDepartment: department },
-            { adminDepartments: department }
-          ],
-          isDeptAdmin: true,
-          id: { $ne: safeTargetId } // Exclude current target
-        });
-
-        if (existingAdmin) {
-          // If existingAdmin was head of multiple departments, remove only this department
-          let oldDepts = Array.isArray(existingAdmin.adminDepartments) && existingAdmin.adminDepartments.length > 0
-            ? [...existingAdmin.adminDepartments]
-            : (existingAdmin.adminDepartment ? [existingAdmin.adminDepartment] : []);
-
-          oldDepts = oldDepts.filter(d => d.toLowerCase() !== department.toLowerCase());
-
-          if (oldDepts.length > 0) {
-            existingAdmin.adminDepartments = oldDepts;
-            existingAdmin.adminDepartment = oldDepts[0];
-            existingAdmin.isDeptAdmin = true;
-            existingAdmin.role = "admin";
-          } else {
-            existingAdmin.isDeptAdmin = false;
-            existingAdmin.adminDepartment = "";
-            existingAdmin.adminDepartments = [];
-            existingAdmin.role = "staff"; // Reset role to staff
-          }
-          await existingAdmin.save();
-
-          // Sync to StaffUser
-          await StaffUser.findOneAndUpdate(
-            { id: existingAdmin.id },
-            {
-              adminDepartment: existingAdmin.adminDepartment,
-              adminDepartments: existingAdmin.adminDepartments,
-              isDeptAdmin: existingAdmin.isDeptAdmin,
-              role: existingAdmin.role
-            }
-          );
-
-          // Sync to AdminStaffModel
-          if (existingAdmin.isDeptAdmin) {
-            await AdminStaffModel.findOneAndUpdate(
-              { id: existingAdmin.id },
-              {
-                adminDepartment: existingAdmin.adminDepartment,
-                adminDepartments: existingAdmin.adminDepartments,
-                isDeptAdmin: true
-              }
-            );
-          } else {
-            await AdminStaffModel.deleteOne({ id: existingAdmin.id });
-          }
-
-          // 🔥 Purge displaced admin from ALL routing rules if fully demoted
-          if (!existingAdmin.isDeptAdmin) {
-            await RoutingRule.updateMany(
-              {},
-              { $pull: { assignedStaff: { staffId: existingAdmin.id } } }
-            );
-
-            // 🔥 Reset open grievances assigned to displaced admin
-            await Grievance.updateMany(
-              {
-                assignedTo: existingAdmin.id,
-                status: { $in: ["Pending", "Assigned", "In Progress"] }
-              },
-              {
-                $set: { status: "Pending", assignedTo: null, assignedRole: null, assignedBy: null, deadlineDate: null }
-              }
-            );
-          }
-
-          console.log(`🔄 Removed ${existingAdmin.fullName} from Admin role for ${department}`);
-
-          // SEND DEMOTION EMAIL TO DISPLACED ADMIN
-          const demotionDate = new Date().toLocaleString("en-IN", {
-            day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata"
-          });
-
-          const demotionEmailBody = `
-            <h2 style="color: #64748b;">Role Update Notification</h2>
-            <p>Dear ${existingAdmin.fullName},</p>
-            <p>This is to respectfully inform you that your administrative responsibilities for <strong>${department}</strong> have been concluded as a new Admin has been appointed.</p>
-            <p>You have been reassigned as a <strong>General Staff</strong> member.</p>
-            <p><strong>Date & Time:</strong> ${demotionDate}</p>
-            <p>We sincerely appreciate your contributions and leadership during your tenure.</p>
-            <div style="background: #fef3c7; padding: 15px; border-radius: 8px; border: 1px solid #f59e0b; color: #92400e; margin-top: 10px;">
-              <strong>ℹ️ Note:</strong> Please use the <strong>'Staff'</strong> option to login from now on.
-            </div>
-          `;
-
-          transporter.sendMail({
-            from: process.env.EMAIL_USER,
-            to: existingAdmin.email,
-            subject: `Role Update - ${department} (Ref: ${Date.now().toString().slice(-4)})`,
-            html: demotionEmailBody
-          }).then(() => console.log(`✅ Demotion email sent to displaced admin ${existingAdmin.email}`))
-            .catch(emailErr => console.error("⚠️ Email sending failed:", emailErr));
-        }
+      const cleanDept = String(department || "").trim();
+      if (!cleanDept) {
+        return res.status(400).json({ message: "Department is required." });
       }
 
-      // CRITICAL HIERARCHY & MULTI-DEPT SUPPORT:
+      // MULTI-HEAD SUPPORT: Multiple admins can head the same department simultaneously without displacing existing heads.
+      let resolvedAccessMode = "resolve";
       if (isMaster && !isAssigningTeam) {
-        const wasDeptAdmin = Boolean(targetMember.isDeptAdmin);
         targetMember.isDeptAdmin = true;
         targetMember.role = "admin";
 
-        // Multi-Department Head Support:
-        // Only keep existing head departments if the user was ALREADY a Dept Admin.
-        // If they were a team member or general staff, their head department is strictly the new department!
         let currentDepts = [];
-        if (wasDeptAdmin) {
-          currentDepts = Array.isArray(targetMember.adminDepartments) && targetMember.adminDepartments.length > 0
-            ? [...targetMember.adminDepartments]
-            : (targetMember.adminDepartment ? [targetMember.adminDepartment] : []);
+        if (targetIsDeptAdmin) {
+          currentDepts = [...targetAdminDepts];
         }
-        if (!currentDepts.some(d => d.toLowerCase() === department.toLowerCase())) {
-          currentDepts.push(department);
+        if (!currentDepts.some(d => normalizeDeptKey(d) === normalizeDeptKey(cleanDept))) {
+          currentDepts.push(cleanDept);
         }
         targetMember.adminDepartments = currentDepts;
-        targetMember.adminDepartment = department; // Active / newly assigned department
+        targetMember.adminDepartment = cleanDept; // Active / newly assigned department
+
+        const existingMode = getDeptAdminAccessMode(
+          { adminDepartmentPermissions: mergedTargetDeptPerms },
+          cleanDept
+        );
+        resolvedAccessMode = accessMode !== undefined ? normalizeAccessMode(accessMode) : existingMode;
+        targetMember.adminDepartmentPermissions = pruneAdminDepartmentPermissions(
+          upsertAdminDepartmentPermission(mergedTargetDeptPerms, cleanDept, resolvedAccessMode),
+          currentDepts
+        );
       } else {
         targetMember.isDeptAdmin = false;
         targetMember.role = "staff"; // Keep as staff (team member)
-        targetMember.adminDepartment = department;
+        targetMember.adminDepartment = cleanDept;
         targetMember.adminDepartments = [];
+        targetMember.adminDepartmentPermissions = [];
       }
 
       await targetMember.save();
 
-      // Sync to StaffUser
-      await StaffUser.findOneAndUpdate(
-        { id: safeTargetId },
-        {
-          adminDepartment: targetMember.adminDepartment,
-          adminDepartments: targetMember.adminDepartments,
-          isDeptAdmin: targetMember.isDeptAdmin,
-          role: targetMember.role
-        }
-      );
+      // Sync to User and StaffUser consistently
+      const roleSyncPayload = {
+        adminDepartment: targetMember.adminDepartment,
+        adminDepartments: targetMember.adminDepartments,
+        adminDepartmentPermissions: targetMember.adminDepartmentPermissions,
+        isDeptAdmin: targetMember.isDeptAdmin,
+        role: targetMember.role
+      };
+      await Promise.all([
+        targetUserDoc ? User.findOneAndUpdate({ id: safeTargetId }, { $set: roleSyncPayload }) : Promise.resolve(),
+        targetStaffDoc ? StaffUser.findOneAndUpdate({ id: safeTargetId }, { $set: roleSyncPayload }) : Promise.resolve(),
+      ]);
 
       // Sync to AdminStaffModel
       if (targetMember.isDeptAdmin) {
@@ -894,6 +849,7 @@ app.post("/api/admin-staff/role", verifyToken, async (req, res) => {
             fullName: targetMember.fullName,
             adminDepartment: targetMember.adminDepartment,
             adminDepartments: targetMember.adminDepartments,
+            adminDepartmentPermissions: targetMember.adminDepartmentPermissions,
             isDeptAdmin: true
           },
           { upsert: true, new: true }
@@ -926,14 +882,14 @@ app.post("/api/admin-staff/role", verifyToken, async (req, res) => {
       } else {
         // Assigned as Staff Team Member: Purge from other departments' routing rules
         await RoutingRule.updateMany(
-          { department: { $ne: department } },
+          { department: { $ne: cleanDept } },
           { $pull: { assignedStaff: { staffId: safeTargetId } } }
         );
         // Reset active grievances from other departments assigned to this user back to Pending
         await Grievance.updateMany(
           {
             assignedTo: safeTargetId,
-            category: { $ne: department },
+            category: { $ne: cleanDept },
             status: { $in: ["Pending", "Assigned", "In Progress"] }
           },
           {
@@ -953,7 +909,9 @@ app.post("/api/admin-staff/role", verifyToken, async (req, res) => {
         timeZone: "Asia/Kolkata"
       });
 
-      const newRole = targetMember.isDeptAdmin ? "Department Admin" : "Admin Staff";
+      const newRole = targetMember.isDeptAdmin
+        ? (resolvedAccessMode === "view_only" ? "Department Admin (View-Only Grievances)" : "Department Admin")
+        : "Admin Staff";
 
       const loginInstruction = targetMember.isDeptAdmin
         ? "<br><br><strong>👉 Please select 'Admin' option while logging in.</strong>"
@@ -962,7 +920,7 @@ app.post("/api/admin-staff/role", verifyToken, async (req, res) => {
       const emailBody = `
         <h2 style="color: #2563eb;">Congratulations!</h2>
         <p>Dear ${targetMember.fullName},</p>
-        <p>You have been appointed to <strong>${newRole}</strong> for <strong>${department}</strong>.</p>
+        <p>You have been appointed to <strong>${newRole}</strong> for <strong>${cleanDept}</strong>.</p>
         <p><strong>Date & Time:</strong> ${promotionDate}</p>
         <p><strong>Staff ID:</strong> ${targetMember.id}</p>
         <div style="background: #fef3c7; padding: 15px; border-radius: 8px; border: 1px solid #f59e0b; color: #92400e; margin-top: 10px;">
@@ -976,50 +934,57 @@ app.post("/api/admin-staff/role", verifyToken, async (req, res) => {
         subject: `🎉 Role Notification - ${newRole}`,
         html: emailBody
       }).then(() => console.log(`✅ Promotion email sent to ${targetMember.email}`))
-      const title = targetMember.isDeptAdmin ? "Admin" : "Team Member";
-      io.emit("departments:updated", { action: "role_assigned", staffId: targetMember.id, department });
+        .catch(emailErr => console.error("⚠️ Promotion email failed:", emailErr));
+      const title = targetMember.isDeptAdmin
+        ? (resolvedAccessMode === "view_only" ? "Head (View Only)" : "Admin")
+        : "Team Member";
+      io.emit("departments:updated", { action: "role_assigned", staffId: targetMember.id, department: cleanDept, accessMode: resolvedAccessMode });
       io.emit("staff:updated");
-      res.json({ message: `✅ ${targetMember.fullName} is now ${title} of ${department}` });
+      res.json({ message: `✅ ${targetMember.fullName} is now ${title} of ${cleanDept}` });
 
     } else if (action === "demote") {
       const deptToRemove = department ? department.trim() : "";
-      let currentDepts = Array.isArray(targetMember.adminDepartments) ? [...targetMember.adminDepartments] : [];
-      if (targetMember.adminDepartment && !currentDepts.includes(targetMember.adminDepartment)) {
-        currentDepts.push(targetMember.adminDepartment);
-      }
+      let currentDepts = [...targetAdminDepts];
 
       const removedDept = deptToRemove || targetMember.adminDepartment || (currentDepts.length > 0 ? currentDepts.join(", ") : "Department");
       let isStillAdmin = false;
 
       if (deptToRemove && currentDepts.length > 1) {
         // Multi-dept admin: Remove only this specific department
-        currentDepts = currentDepts.filter(d => d !== deptToRemove);
+        currentDepts = currentDepts.filter(d => normalizeDeptKey(d) !== normalizeDeptKey(deptToRemove));
         targetMember.adminDepartments = currentDepts;
         targetMember.adminDepartment = currentDepts[0] || "";
         targetMember.isDeptAdmin = true;
         targetMember.role = "admin";
+        targetMember.adminDepartmentPermissions = pruneAdminDepartmentPermissions(
+          mergedTargetDeptPerms,
+          currentDepts
+        );
         isStillAdmin = true;
       } else {
         // Single dept or remove admin completely: cleanly revert to general staff
         targetMember.isDeptAdmin = false;
         targetMember.adminDepartment = "";
         targetMember.adminDepartments = [];
+        targetMember.adminDepartmentPermissions = [];
         targetMember.role = "staff"; // Revert to staff
         isStillAdmin = false;
       }
 
       await targetMember.save();
 
-      // Sync to StaffUser
-      await StaffUser.findOneAndUpdate(
-        { id: safeTargetId },
-        {
-          adminDepartment: targetMember.adminDepartment,
-          adminDepartments: targetMember.adminDepartments,
-          isDeptAdmin: targetMember.isDeptAdmin,
-          role: targetMember.role
-        }
-      );
+      // Sync to User and StaffUser
+      const demoteSyncPayload = {
+        adminDepartment: targetMember.adminDepartment,
+        adminDepartments: targetMember.adminDepartments,
+        adminDepartmentPermissions: targetMember.adminDepartmentPermissions,
+        isDeptAdmin: targetMember.isDeptAdmin,
+        role: targetMember.role
+      };
+      await Promise.all([
+        targetUserDoc ? User.findOneAndUpdate({ id: safeTargetId }, { $set: demoteSyncPayload }) : Promise.resolve(),
+        targetStaffDoc ? StaffUser.findOneAndUpdate({ id: safeTargetId }, { $set: demoteSyncPayload }) : Promise.resolve(),
+      ]);
 
       // Sync to AdminStaffModel
       if (targetMember.isDeptAdmin) {
@@ -1030,6 +995,7 @@ app.post("/api/admin-staff/role", verifyToken, async (req, res) => {
             fullName: targetMember.fullName,
             adminDepartment: targetMember.adminDepartment,
             adminDepartments: targetMember.adminDepartments,
+            adminDepartmentPermissions: targetMember.adminDepartmentPermissions,
             isDeptAdmin: true
           },
           { upsert: true, new: true }
@@ -1171,6 +1137,48 @@ app.post("/api/admin-staff/role", verifyToken, async (req, res) => {
         message: `✅ Permissions successfully updated for ${targetMember.fullName}.`,
         delegatedPermissions: sanitizedPermissions
       });
+    } else if (action === "set_dept_access") {
+      if (!isMaster) {
+        return res.status(403).json({ message: "❌ Only Super Admins can configure grievance access levels for department heads." });
+      }
+      const cleanDept = String(department || "").trim();
+      if (!cleanDept) {
+        return res.status(400).json({ message: "Department name is required." });
+      }
+      if (!targetIsDeptAdmin) {
+        return res.status(400).json({ message: `${targetMember.fullName} is not currently a Department Head.` });
+      }
+
+      const matchedDept = targetAdminDepts.find(d => normalizeDeptKey(d) === normalizeDeptKey(cleanDept));
+      if (!matchedDept) {
+        return res.status(400).json({ message: `${targetMember.fullName} is not assigned as Head of ${cleanDept}.` });
+      }
+
+      const nextMode = normalizeAccessMode(accessMode);
+      const nextPerms = pruneAdminDepartmentPermissions(
+        upsertAdminDepartmentPermission(mergedTargetDeptPerms, matchedDept, nextMode),
+        targetAdminDepts
+      );
+
+      await Promise.all([
+        targetUserDoc ? User.findOneAndUpdate({ id: safeTargetId }, { $set: { adminDepartmentPermissions: nextPerms } }) : Promise.resolve(),
+        targetStaffDoc ? StaffUser.findOneAndUpdate({ id: safeTargetId }, { $set: { adminDepartmentPermissions: nextPerms } }) : Promise.resolve(),
+        AdminStaffModel.findOneAndUpdate({ id: safeTargetId }, { $set: { adminDepartmentPermissions: nextPerms } }),
+      ]);
+
+      io.emit("departments:updated", {
+        action: "dept_access_updated",
+        staffId: safeTargetId,
+        department: matchedDept,
+        accessMode: nextMode
+      });
+      io.emit("staff:updated");
+
+      const modeLabel = nextMode === "view_only" ? "View Only" : "Can Resolve";
+      return res.json({
+        message: `✅ Updated ${targetMember.fullName}'s access in ${matchedDept} to "${modeLabel}".`,
+        adminDepartmentPermissions: nextPerms
+      });
     } else {
       res.status(400).json({ message: "Invalid action" });
     }
@@ -1218,8 +1226,8 @@ app.get("/api/admin-staff/all", async (req, res) => {
 
     // Fetch from BOTH collections
     const [userList, staffUserList, staffRecords] = await Promise.all([
-      User.find(userQuery).select("id fullName email isDeptAdmin adminDepartment adminDepartments role staffDepartment department school delegatedPermissions isMasterAdmin").lean(),
-      StaffUser.find(staffQuery).select("id fullName email isDeptAdmin adminDepartment adminDepartments role staffDepartment delegatedPermissions isMasterAdmin").lean(),
+      User.find(userQuery).select("id fullName email isDeptAdmin adminDepartment adminDepartments adminDepartmentPermissions role staffDepartment department school delegatedPermissions isMasterAdmin").lean(),
+      StaffUser.find(staffQuery).select("id fullName email isDeptAdmin adminDepartment adminDepartments adminDepartmentPermissions role staffDepartment delegatedPermissions isMasterAdmin").lean(),
       StaffRecord.find({}).select("id department").lean()
     ]);
 
@@ -1238,7 +1246,10 @@ app.get("/api/admin-staff/all", async (req, res) => {
     userList.forEach(u => {
       const key = String(u.id || "").trim().toUpperCase();
       if (!key) return;
-      mergedMap[key] = { ...u };
+      mergedMap[key] = {
+        ...u,
+        adminDepartmentPermissions: Array.isArray(u.adminDepartmentPermissions) ? u.adminDepartmentPermissions : []
+      };
     });
 
     // Then, merge StaffUser records (overwrite department fields if they have values)
@@ -1259,6 +1270,10 @@ app.get("/api/admin-staff/all", async (req, res) => {
         if (Array.isArray(su.adminDepartments)) {
           existing.adminDepartments = su.adminDepartments;
         }
+        existing.adminDepartmentPermissions = mergeAdminDepartmentPermissions(
+          su.adminDepartmentPermissions,
+          existing.adminDepartmentPermissions
+        );
         if (su.role) existing.role = su.role;
         if (su.fullName) existing.fullName = su.fullName;
         if (su.email) existing.email = su.email;
@@ -1279,6 +1294,7 @@ app.get("/api/admin-staff/all", async (req, res) => {
           isMasterAdmin: su.isMasterAdmin || false,
           adminDepartment: su.adminDepartment || "",
           adminDepartments: su.adminDepartments || [],
+          adminDepartmentPermissions: Array.isArray(su.adminDepartmentPermissions) ? su.adminDepartmentPermissions : [],
           role: su.role || "staff",
           staffDepartment: su.staffDepartment || "",
           department: su.staffDepartment || "",

@@ -38,6 +38,12 @@ function DepartmentSwitcher({ currentDepartment, onDepartmentChange }) {
             localStorage.setItem("admin_departments", JSON.stringify(me.adminDepartments));
             setDepartments(me.adminDepartments);
           }
+          if (me && Array.isArray(me.adminDepartmentPermissions)) {
+            localStorage.setItem(
+              "admin_department_permissions",
+              JSON.stringify(me.adminDepartmentPermissions)
+            );
+          }
         }
       } catch (err) {
         // Silent fallback

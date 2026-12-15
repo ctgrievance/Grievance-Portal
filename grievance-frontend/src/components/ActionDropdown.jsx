@@ -48,21 +48,25 @@ export default function ActionDropdown({ children, hasUnread = false }) {
     };
   }, [isOpen]);
 
+  const renderDropdownChildren = (nodes) =>
+    React.Children.toArray(nodes).flatMap((child) => {
+      if (!React.isValidElement(child)) return child;
+      if (child.type === React.Fragment) {
+        return renderDropdownChildren(child.props.children);
+      }
+      return React.cloneElement(child, {
+        onClick: (e) => {
+          if (child.props.onClick) child.props.onClick(e);
+          setIsOpen(false);
+        },
+        className: `${child.props.className || ""} action-dropdown-item`.trim()
+      });
+    });
+
   const menu = (
     <div className="action-dropdown-menu" style={menuStyle} ref={menuRef}>
       {/* We wrap children in a handler to close the dropdown on item click */}
-      {React.Children.map(children, child => {
-        if (React.isValidElement(child)) {
-          return React.cloneElement(child, {
-            onClick: (e) => {
-              if (child.props.onClick) child.props.onClick(e);
-              setIsOpen(false);
-            },
-            className: `${child.props.className || ""} action-dropdown-item`.trim()
-          });
-        }
-        return child;
-      })}
+      {renderDropdownChildren(children)}
     </div>
   );
 

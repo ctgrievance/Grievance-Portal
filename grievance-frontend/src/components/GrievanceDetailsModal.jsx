@@ -20,6 +20,7 @@ import {
   MessageCircleIcon
 } from "./Icons";
 import { UserRoleBadge, getSubmitterRole } from "../utils/userRoleHelper";
+import { getStoredDeptAdminAccessMode } from "../utils/departmentAdminAccess";
 
 // Helper: Format date with time
 const formatDateTime = (dateString) => {
@@ -120,6 +121,7 @@ const GrievanceDetailsModal = ({
   onAssign,
   onOpenChat,
   unreadChat = false,
+  canResolveGrievances,
 }) => {
   const [copied, setCopied] = useState(false);
   const [showTransferModal, setShowTransferModal] = useState(false);
@@ -267,6 +269,16 @@ const GrievanceDetailsModal = ({
     isSameDept
   );
 
+  // Per-(admin, department) grievance access level ("resolve" vs "view_only")
+  const storedDeptCanResolve =
+    getStoredDeptAdminAccessMode(
+      grievance?.currentCustodian?.department || grievance?.category || userDept
+    ) !== "view_only";
+  const hasResolveRights =
+    isMasterAdmin ||
+    !isDeptAdminFlag ||
+    (canResolveGrievances !== undefined ? Boolean(canResolveGrievances) : storedDeptCanResolve);
+
   // Rule 1: A faculty member who already forwarded this grievance can ONLY view the journey
   const hasAlreadyForwarded = Boolean(
     currentUserId &&
@@ -314,6 +326,7 @@ const GrievanceDetailsModal = ({
   // - Submitter: Can NEVER forward their own submitted grievance.
   const allowTransfer =
     canTransfer &&
+    hasResolveRights &&
     !isSubmitter &&
     !isMasterAdmin &&
     !hasAlreadyForwarded &&
@@ -324,6 +337,7 @@ const GrievanceDetailsModal = ({
     );
 
   const canAssignFaculty = Boolean(
+    hasResolveRights &&
     !isSubmitter &&
     !isResolved &&
     !isRejected &&
@@ -1237,7 +1251,7 @@ const GrievanceDetailsModal = ({
                 </div>
 
                 {/* Admin Approve / Reject actions */}
-                {grievance.extensionRequest.status === "Pending" && onResolveExtension && (
+                {grievance.extensionRequest.status === "Pending" && onResolveExtension && hasResolveRights && (
                   <div style={{ display: "flex", gap: "10px", marginTop: "12px" }}>
                     <button
                       onClick={() => onResolveExtension(grievance._id, "Approve")}
@@ -1518,7 +1532,7 @@ const GrievanceDetailsModal = ({
           }}
         >
           <div className="g-details-footer-actions" style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
-            {onDelete && !isSubmitter && (
+            {onDelete && !isSubmitter && hasResolveRights && (
               <button
                 className="g-details-btn g-details-btn-danger"
                 onClick={() => onDelete(grievance._id)}
@@ -1635,7 +1649,7 @@ const GrievanceDetailsModal = ({
               </div>
             )}
 
-            {!isResolved && !isRejected && onReject && isSameDept && !isSubmitter && (
+            {!isResolved && !isRejected && onReject && isSameDept && !isSubmitter && hasResolveRights && (
               <button
                 className="g-details-btn g-details-btn-reject"
                 onClick={() => onReject(grievance)}
@@ -1659,6 +1673,26 @@ const GrievanceDetailsModal = ({
               >
                 <XIcon width="16" height="16" style={{ verticalAlign: "middle", marginRight: "6px" }} /> Reject Grievance
               </button>
+            )}
+
+            {isDeptAdminFlag && !isMasterAdmin && !hasResolveRights && !isSubmitter && (
+              <div
+                style={{
+                  padding: "8px 14px",
+                  backgroundColor: "#fffbeb",
+                  border: "1.5px solid #fde68a",
+                  borderRadius: "8px",
+                  fontWeight: "700",
+                  color: "#92400e",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  fontSize: "0.82rem",
+                }}
+                title="Your administrator access for this department is View-Only. You can inspect details and reply in chat."
+              >
+                <span>👁️</span> View-Only Grievance Access
+              </div>
             )}
 
             {onOpenChat && !isSubmitter && (isCurrentAssignee || (isSameDept && isDeptAdmin)) && (

@@ -66,6 +66,15 @@ function LoginPage() {
 
     localStorage.setItem("admin_departments", JSON.stringify(adminDepts));
 
+    if (Array.isArray(data.user.adminDepartmentPermissions)) {
+      localStorage.setItem(
+        "admin_department_permissions",
+        JSON.stringify(data.user.adminDepartmentPermissions)
+      );
+    } else {
+      localStorage.removeItem("admin_department_permissions");
+    }
+
     const activeDept = adminDepts[0] || data.user.adminDepartment || "";
     if (activeDept) localStorage.setItem("admin_department", activeDept);
     else localStorage.removeItem("admin_department");

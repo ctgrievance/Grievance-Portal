@@ -16,6 +16,7 @@ import { UserRoleBadge } from "../utils/userRoleHelper";
 import ProfileHeaderButton from "../components/ProfileHeaderButton";
 import DepartmentSwitcher from "../components/DepartmentSwitcher";
 import DepartmentAdminNavbar from "../components/DepartmentAdminNavbar";
+import ViewOnlyGrievanceBanner from "../components/ViewOnlyGrievanceBanner";
 import ActionDropdown from "../components/ActionDropdown";
 import DepartmentFilterBar from "../components/DepartmentFilterBar";
 import DepartmentGrievanceList from "../components/DepartmentGrievanceList";
@@ -70,7 +71,8 @@ function TransportAdminDashboard() {
     allowRegisteredStudents,
     registeredStudentsMode,
     allowRegisteredStaff,
-    registeredStaffMode
+    registeredStaffMode,
+    canResolveGrievances
   } = useDepartmentPermissions(adminDept);
 
     const [grievances, setGrievances] = useState([]);
@@ -145,12 +147,19 @@ function TransportAdminDashboard() {
         if (!window.confirm("Resolve this grievance?")) return;
         try {
             const targetId = id?._id || id;
-      const res = await fetch(`${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/grievances/${targetId}`, {
+            const token = localStorage.getItem("grievance_token");
+      const res = await fetch(`${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/grievances/update/${targetId}`, {
                 method: "PUT",
-                headers: { "Content-Type": "application/json" },
+                headers: {
+                    "Content-Type": "application/json",
+                    ...(token ? { Authorization: `Bearer ${token}` } : {})
+                },
                 body: JSON.stringify({ status: "Resolved", resolvedBy: userId }),
             });
-            if (!res.ok) throw new Error("Resolve failed");
+            if (!res.ok) {
+                const errData = await res.json().catch(() => ({}));
+                throw new Error(errData.message || "Resolve failed");
+            }
             setMsg("✅ Grievance resolved");
             setStatusType("success");
             fetchGrievances();
@@ -163,12 +172,19 @@ function TransportAdminDashboard() {
     const rejectGrievance = async (g) => {
         if (!window.confirm("Are you sure you want to REJECT this grievance?")) return;
         try {
+            const token = localStorage.getItem("grievance_token");
             const res = await fetch(`${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/grievances/update/${g._id}`, {
                 method: "PUT",
-                headers: { "Content-Type": "application/json" },
+                headers: {
+                    "Content-Type": "application/json",
+                    ...(token ? { Authorization: `Bearer ${token}` } : {})
+                },
                 body: JSON.stringify({ status: "Rejected", resolvedBy: userId }),
             });
-            if (!res.ok) throw new Error("Reject failed");
+            if (!res.ok) {
+                const errData = await res.json().catch(() => ({}));
+                throw new Error(errData.message || "Reject failed");
+            }
             setMsg("✅ Grievance rejected"); setStatusType("success"); fetchGrievances();
         } catch (err) { setMsg(err.message); setStatusType("error"); }
     };
@@ -274,12 +290,19 @@ function TransportAdminDashboard() {
     };
   const handleResolveExtension = async (grievanceId, action) => {
     try {
+      const token = localStorage.getItem("grievance_token");
       const res = await fetch(`${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/grievances/extension/resolve/${grievanceId}`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action })
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ action, adminId: userId })
       });
-      if (!res.ok) throw new Error("Failed to resolve extension");
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.message || "Failed to resolve extension");
+      }
       alert(`Extension ${action.toLowerCase()} successfully`);
       window.location.reload();
     } catch (err) {
@@ -335,10 +358,12 @@ function TransportAdminDashboard() {
                     staffMap={staffMap}
                     onSelectGrievance={setSelectedGrievance}
                     onRefresh={fetchGrievances}
+                    canResolveGrievances={canResolveGrievances}
                   />
                 )}
                 {activeTab === "grievances" && (
                     <div className="card">
+                        <ViewOnlyGrievanceBanner isVisible={!canResolveGrievances} departmentName="Transport" />
                         <DepartmentGrievanceSectionTabs
                             grievanceSection={grievanceSection}
                             setGrievanceSection={setGrievanceSection}
@@ -382,13 +407,14 @@ function TransportAdminDashboard() {
                                 grievances={filteredGrievances}
                                 staffMap={staffMap}
                                 setSelectedGrievance={setSelectedGrievance}
-                                openAssignPopup={openAssignPopup}
-                                onResolve={resolveGrievance}
-                                onReject={rejectGrievance}
+                                openAssignPopup={canResolveGrievances ? openAssignPopup : undefined}
+                                onResolve={canResolveGrievances ? resolveGrievance : undefined}
+                                onReject={canResolveGrievances ? rejectGrievance : undefined}
                                 getDeadlineStatus={getDeadlineStatus}
                                 formatDate={formatDate}
                                 isForwardedSection={grievanceSection === "forwarded"}
                                 currentDepartment="Transport"
+                                canResolveGrievances={canResolveGrievances}
                             />
                         )}
                     </div>
@@ -400,11 +426,12 @@ function TransportAdminDashboard() {
                 <GrievanceDetailsModal
                     grievance={selectedGrievance}
                     staffMap={staffMap}
-                    canTransfer={true}
+                    canTransfer={canResolveGrievances}
+                    canResolveGrievances={canResolveGrievances}
                     onClose={() => setSelectedGrievance(null)}
-                    onDelete={handleDeleteGrievance}
-                    onResolveExtension={handleResolveExtension}
-                    onAssign={openAssignPopup}
+                    onDelete={canResolveGrievances ? handleDeleteGrievance : undefined}
+                    onResolveExtension={canResolveGrievances ? handleResolveExtension : undefined}
+                    onAssign={canResolveGrievances ? openAssignPopup : undefined}
                     onTransferred={() => {
                         fetchGrievances();
                         setSelectedGrievance(null);

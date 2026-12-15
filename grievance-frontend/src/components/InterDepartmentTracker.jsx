@@ -5,6 +5,7 @@ import TransferredActionDropdown from "./TransferredActionDropdown";
 import TransferDepartmentModal from "./TransferDepartmentModal";
 import RejectGrievanceModal from "./RejectGrievanceModal";
 import { getTransferredActionPermissions } from "../utils/grievanceClassification";
+import { getStoredDeptAdminAccessMode } from "../utils/departmentAdminAccess";
 
 const formatDate = (dateString) => {
   if (!dateString) return "N/A";
@@ -17,7 +18,10 @@ const formatDate = (dateString) => {
   });
 };
 
-function InterDepartmentTracker({ departmentName, staffMap = {}, onSelectGrievance, embedded = false, onRefresh }) {
+function InterDepartmentTracker({ departmentName, staffMap = {}, onSelectGrievance, embedded = false, onRefresh, canResolveGrievances = true }) {
+  const effectiveCanResolve = Boolean(
+    canResolveGrievances && getStoredDeptAdminAccessMode(departmentName) !== "view_only"
+  );
   const [grievances, setGrievances] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
@@ -86,7 +90,10 @@ function InterDepartmentTracker({ departmentName, staffMap = {}, onSelectGrievan
         `${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/grievances/update/${g._id}`,
         {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${localStorage.getItem("grievance_token") || ""}`,
+          },
           body: JSON.stringify({ status: "Resolved", resolvedBy: currentUserId }),
         }
       );
@@ -115,7 +122,10 @@ function InterDepartmentTracker({ departmentName, staffMap = {}, onSelectGrievan
         `${process.env.REACT_APP_API_URL || "http://localhost:5000"}/api/grievances/reject/${rejectPopup._id}`,
         {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${localStorage.getItem("grievance_token") || ""}`,
+          },
           body: JSON.stringify({
             reason: rejectionReason.trim(),
             rejectedBy: currentUserId,
@@ -576,12 +586,17 @@ function InterDepartmentTracker({ departmentName, staffMap = {}, onSelectGrievan
                           currentDepartment={departmentName}
                           viewLabel="View Journey"
                           onViewDetails={onSelectGrievance}
-                          onResolve={handleResolve}
-                          onReject={(item) => {
-                            setRejectPopup(item);
-                            setRejectionReason("");
-                          }}
-                          onForward={setTransferModalGrievance}
+                          canResolveGrievances={effectiveCanResolve}
+                          onResolve={effectiveCanResolve ? handleResolve : undefined}
+                          onReject={
+                            effectiveCanResolve
+                              ? (item) => {
+                                  setRejectPopup(item);
+                                  setRejectionReason("");
+                                }
+                              : undefined
+                          }
+                          onForward={effectiveCanResolve ? setTransferModalGrievance : undefined}
                         />
                       </td>
                     </tr>
@@ -658,7 +673,7 @@ function InterDepartmentTracker({ departmentName, staffMap = {}, onSelectGrievan
                       });
                       return (
                         <>
-                          {perms.isHeldByCurrentOwner && (
+                          {perms.isHeldByCurrentOwner && effectiveCanResolve && (
                             <>
                               <button
                                 type="button"
